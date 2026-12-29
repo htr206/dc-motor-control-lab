@@ -1,4 +1,4 @@
-"""可复现的实验：开环阶跃、P/PI/PID 对比、限幅/anti-windup、负载扰动与数字实现。
+"""可复现的实验：开环阶跃、P/PI/PID 对比、限幅/anti-windup、负载扰动、数字实现与参数摄动。
 
 所有实验都输出带单位的 CSV，并在 :mod:`dc_motor_lab.plotting` 中生成对应图。
 """
@@ -769,6 +769,255 @@ def write_sampling_delay_traces_csv(
                         f"{result.speed[k]:.10f}",
                         f"{speed_rpm[k]:.6f}",
                         f"{measurement[k]:.10f}",
+                        f"{result.voltage[k]:.6f}",
+                        f"{result.voltage_unsaturated[k]:.6f}",
+                    ]
+                )
+    return path
+
+
+# ---------------------------------------------------------------------------
+# W6：参数摄动——固定 PID 增益下的 K/τ 鲁棒性边界
+# ---------------------------------------------------------------------------
+
+# 全因子敏感性扫描：K 从 0.4 倍到 2.0 倍标称值，τ 从 0.5 倍到 2.0 倍标称值。
+# 所有案例共用 W2–W5 的同一组数值增益、Ts、±12 V 限幅和 anti-windup 设置；
+# 没有针对每个 (K, τ) 重新整定。K=8 时 r/K=15 V > 12 V，给定不可达；
+# K=10 时 r/K=12 V，正好顶在限幅上、没有稳态电压裕量。
+PARAMETER_SWEEP_K_VALUES: tuple[float, ...] = (
+    8.0,
+    10.0,
+    12.0,
+    16.0,
+    20.0,
+    24.0,
+    28.0,
+    32.0,
+    40.0,
+)
+PARAMETER_SWEEP_TAU_VALUES: tuple[float, ...] = (0.125, 0.2, 0.25, 0.375, 0.5)
+PARAMETER_SWEEP_TS: float = 0.01
+PARAMETER_SWEEP_DURATION: float = 8.0
+
+# 轨迹图默认展示的五种典型情形（均须存在于结果中才会绘制）：
+# 标称、低 K 电压不足、快速对象 2 拍振荡、高 K 2 拍振荡、快速 + 高 K 严重振荡。
+PARAMETER_SWEEP_TRACE_CASES: tuple[tuple[float, float], ...] = (
+    (20.0, 0.25),
+    (8.0, 0.25),
+    (20.0, 0.125),
+    (40.0, 0.25),
+    (40.0, 0.125),
+)
+
+
+def parameter_sweep_case_key(plant_k: float, plant_tau: float) -> str:
+    """参数摄动案例的稳定标识，例如 ``k_20_tau_0.25``。"""
+    return f"k_{plant_k:g}_tau_{plant_tau:g}"
+
+
+def _validate_plant_values(
+    values: tuple[float, ...],
+    name: str,
+) -> tuple[float, ...]:
+    """校验 K/τ 网格：非空、有限正数、无重复，并保留传入顺序。"""
+    if not values:
+        raise ValueError(f"{name} 不能为空")
+    if len(set(values)) != len(values):
+        raise ValueError(f"{name} 不能包含重复值")
+    for value in values:
+        if not math.isfinite(value) or value <= 0.0:
+            raise ValueError(f"{name} 必须由有限正数组成，收到 {value!r}")
+    return values
+
+
+def simulate_parameter_sweep(
+    *,
+    setpoint: float = 120.0,
+    duration: float = PARAMETER_SWEEP_DURATION,
+    plant_k_values: tuple[float, ...] = PARAMETER_SWEEP_K_VALUES,
+    plant_tau_values: tuple[float, ...] = PARAMETER_SWEEP_TAU_VALUES,
+    sampling_period: float = PARAMETER_SWEEP_TS,
+    kp: float = 1.0,
+    ki: float = 5.0,
+    kd: float = 0.002,
+) -> dict[str, ClosedLoopResult]:
+    """固定 PID 增益，对 ``(K, τ)`` 做全因子参数摄动。
+
+    默认 9 个 K × 5 个 τ = 45 个案例，全部运行 8 s；每拍 0.01 s，
+    无测量延迟、空载、初始转速为 0，输出限幅 ±12 V，anti-windup 开启。
+    每次仿真都用对应的 ``FirstOrderMotor(K=K, tau=τ)``，控制器增益数值
+    始终不变（没有按案例重新整定）。
+
+    返回顺序为 τ 在外层、K 在内层（按传入顺序），键为
+    ``parameter_sweep_case_key(K, τ)``。``duration`` 必须是
+    ``sampling_period`` 的整数倍；非法/空/重复网格会抛出 ``ValueError``。
+    """
+    ks = tuple(float(value) for value in plant_k_values)
+    taus = tuple(float(value) for value in plant_tau_values)
+    ks = _validate_plant_values(ks, "plant_k_values")
+    taus = _validate_plant_values(taus, "plant_tau_values")
+
+    duration = float(duration)
+    if not math.isfinite(duration) or duration <= 0.0:
+        raise ValueError(f"duration 必须是有限的正数，收到 {duration!r}")
+    if not math.isfinite(setpoint) or setpoint <= 0.0:
+        raise ValueError(f"setpoint 必须是有限的正数，收到 {setpoint!r}")
+    sampling_period = float(sampling_period)
+    if not math.isfinite(sampling_period) or sampling_period <= 0.0:
+        raise ValueError(f"sampling_period 必须是有限的正数，收到 {sampling_period!r}")
+    steps = int(round(duration / sampling_period))
+    if steps < 1 or abs(steps * sampling_period - duration) > 1e-9 * max(1.0, duration):
+        raise ValueError(
+            f"duration={duration:g} s 必须是采样周期的整数倍；"
+            f"Ts={sampling_period:g} s 不满足（请选公共的整倍数时长）"
+        )
+
+    results: dict[str, ClosedLoopResult] = {}
+    for tau in taus:
+        for plant_k in ks:
+            motor = FirstOrderMotor(K=plant_k, tau=tau)
+            controller = PIDController(
+                kp=kp,
+                ki=ki,
+                kd=kd,
+                dt=sampling_period,
+                output_limit=12.0,
+                anti_windup=True,
+            )
+            key = parameter_sweep_case_key(plant_k, tau)
+            results[key] = simulate_closed_loop(
+                controller,
+                setpoint=setpoint,
+                duration=duration,
+                motor=motor,
+                measurement_delay_steps=0,
+            )
+    return results
+
+
+def write_parameter_sweep_metrics_csv(
+    results: Mapping[str, ClosedLoopResult],
+    path: str | Path,
+) -> Path:
+    """写出参数摄动案例的指标与固定条件。
+
+    ``required_voltage_V = r/K`` 是空载稳态所需的电枢电压。它超过 12 V 时，
+    给定在该电压限制下不可达（例如 K=8 需要 15 V，只能到 96 rad/s）。
+    ``settling_time_s`` 的空白表示 8 s 记录结束时未满足 v0.5.0 的双样本
+    ±2% 口径，不等同于发散；``tail_peak_to_peak_rad_s`` 是完整记录最后
+    10%（0.8 s）的峰峰值，用来识别均值型 SSE 掩盖的持续振荡。
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = [
+        "case",
+        "plant_K_rad_s_per_V",
+        "plant_tau_s",
+        "K_scale_vs_nominal",
+        "tau_scale_vs_nominal",
+        "kp",
+        "ki",
+        "kd",
+        "ts_s",
+        "measurement_delay_steps",
+        "setpoint_rad_s",
+        "duration_s",
+        "voltage_limit_V",
+        "anti_windup",
+        "required_voltage_V",
+        "rise_time_s",
+        "overshoot_percent",
+        "settling_time_s",
+        "steady_state_error_rad_s",
+        "steady_state_error_percent",
+        "tail_peak_to_peak_rad_s",
+        "peak_speed_rad_s",
+        "min_speed_rad_s",
+        "peak_applied_voltage_V",
+        "saturated_time_s",
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for key, result in results.items():
+            metrics: StepMetrics = compute_step_metrics(
+                result.t, result.speed, result.setpoint
+            )
+            controller = result.controller
+            motor = result.motor
+            writer.writerow(
+                {
+                    "case": key,
+                    "plant_K_rad_s_per_V": f"{motor.K:g}",
+                    "plant_tau_s": f"{motor.tau:g}",
+                    "K_scale_vs_nominal": f"{motor.K / NOMINAL_MOTOR.K:g}",
+                    "tau_scale_vs_nominal": f"{motor.tau / NOMINAL_MOTOR.tau:g}",
+                    "kp": f"{controller.kp:g}",
+                    "ki": f"{controller.ki:g}",
+                    "kd": f"{controller.kd:g}",
+                    "ts_s": f"{result.dt:g}",
+                    "measurement_delay_steps": str(result.measurement_delay_steps),
+                    "setpoint_rad_s": f"{result.setpoint:g}",
+                    "duration_s": f"{result.t[-1]:g}",
+                    "voltage_limit_V": (
+                        "" if controller.output_limit is None else f"{controller.output_limit:g}"
+                    ),
+                    "anti_windup": str(bool(controller.anti_windup)),
+                    "required_voltage_V": f"{result.setpoint / motor.K:.6f}",
+                    "rise_time_s": _format_metric(metrics.rise_time_s),
+                    "overshoot_percent": f"{metrics.overshoot_percent:.6f}",
+                    "settling_time_s": _format_metric(metrics.settling_time_s),
+                    "steady_state_error_rad_s": f"{metrics.steady_state_error_rad_s:.6f}",
+                    "steady_state_error_percent": f"{metrics.steady_state_error_percent:.6f}",
+                    "tail_peak_to_peak_rad_s": f"{tail_peak_to_peak(result.speed):.6f}",
+                    "peak_speed_rad_s": f"{float(np.max(result.speed)):.6f}",
+                    "min_speed_rad_s": f"{float(np.min(result.speed)):.6f}",
+                    "peak_applied_voltage_V": f"{float(np.max(np.abs(result.voltage))):.6f}",
+                    "saturated_time_s": f"{saturated_time_s(result):.6f}",
+                }
+            )
+    return path
+
+
+def write_parameter_sweep_traces_csv(
+    results: Mapping[str, ClosedLoopResult],
+    path: str | Path,
+) -> Path:
+    """逐拍写出参数摄动实验的转速与电压轨迹。
+
+    每个案例保留全部 0.01 s 样本（不是抽样后的 0.1 s 视图），这样 2 拍
+    （0.02 s）周期的交替才能被直接看到。末尾没有新的控制更新：与 W5 一样，
+    ``voltage_V`` 与 ``voltage_unsaturated_V`` 复制前一区间；``speed_rad_s``
+    是最后一个区间积分得到的真实转速。
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = [
+        "case",
+        "plant_K_rad_s_per_V",
+        "plant_tau_s",
+        "time_s",
+        "setpoint_rad_s",
+        "speed_rad_s",
+        "speed_rpm",
+        "voltage_V",
+        "voltage_unsaturated_V",
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        for key, result in results.items():
+            speed_rpm = result.speed_rpm
+            for k in range(result.t.size):
+                writer.writerow(
+                    [
+                        key,
+                        f"{result.motor.K:g}",
+                        f"{result.motor.tau:g}",
+                        f"{result.t[k]:.6f}",
+                        f"{result.setpoint:.6f}",
+                        f"{result.speed[k]:.10f}",
+                        f"{speed_rpm[k]:.6f}",
                         f"{result.voltage[k]:.6f}",
                         f"{result.voltage_unsaturated[k]:.6f}",
                     ]

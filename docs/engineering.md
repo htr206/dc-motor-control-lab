@@ -161,7 +161,7 @@ u = (r + K_L·T_L) / K = (120 + 80) / 20 = 10 V
 |---|---|
 | `anti-windup` | `results/saturation_antiwindup.png`、`results/saturation_antiwindup_metrics.csv` |
 | `load-disturbance` | `results/load_disturbance.png`、`results/load_disturbance_metrics.csv`、`results/load_disturbance_traces.csv` |
-| `pytest -q` | 本地自动化测试（W4 后 123 项；W5 后全量 154 项） |
+| `pytest -q` | 本地自动化测试（W4 后 123 项；W5 后 154 项；W6 后全量 179 项） |
 
 常用参数：
 
@@ -172,7 +172,7 @@ u = (r + K_L·T_L) / K = (120 + 80) / 20 = 10 V
 
 ## 5. 自动化验证与已知局限
 
-W4 后本地 `pytest` 共 **123 项全部通过**（原 113 项加 10 项 W4 测试）；W5 新增 29 项后，当前本地全量为 **154 项全部通过**。W4 新增测试覆盖：
+W4 后本地 `pytest` 共 **123 项全部通过**（原 113 项加 10 项 W4 测试）；W5 新增 29 项后为 **154 项**；W6 新增 25 项（参数摄动 23 项 + CLI 2 项）后，当前本地全量为 **179 项全部通过**。W4 新增测试覆盖：
 
 - 三个 AW 案例的增益/限幅/AW 条件一致；无限幅首拍 126 V；有限幅案例实际电压不超过 12 V 而限幅前需求超过 12 V；
 - golden 指标（上升/超调/调节/峰值/稳态误差）、饱和时长 0.250 s 与 0.150 s、CSV 的空白列与数值；
@@ -187,7 +187,7 @@ W4 后本地 `pytest` 共 **123 项全部通过**（原 113 项加 10 项 W4 测
 3. **无限幅参考不是可实现方案**：126 V 只是数学对照；不能据此说“AW 让系统比无限幅还好”，它只是把 12 V 下的响应做得比关 AW 更接近无超调。
 4. **D 的收益有限**：本对象上 Kd = 0.002 对负载跌落只有约 0.12 rad/s 的改善，恢复略慢；没有做更大 Kd 或噪声下的比较，不能推出 PID 普遍优于 PI。
 5. **指标口径依赖设定**：2% 带、末尾 10% 尾窗、5 s 时长与 10 ms 采样都会影响数值；比较不同控制器时条件必须一致。换误差带或时长后表里的数字会变。W4 结果还使用当时的 `settling_time` 单样本口径；v0.5.0 改为“末尾至少两个连续带内样本”后重新生成，W4 的数值与文件哈希均不变。
-6. **尚未完成**：采样周期与一拍延迟已在 W5 的 [digital.md](digital.md) 中给出正式对照；测量噪声/编码器量化、K/τ 参数摄动、GitHub Actions（当前 `gh` token 缺 `workflow` scope，不能声称 CI 绿灯）、`docs/report.md` 与 `v1.0.0` Release 仍未完成。本地的 154 项通过（W4 时 123 项）不等于远端 CI 通过。
+6. **尚未完成**：采样周期与一拍延迟已在 W5 的 [digital.md](digital.md) 中给出正式对照；K/τ 参数摄动已在 W6 的 [robustness.md](robustness.md) 中给出 45 点固定增益边界（不改变 W4 的数值与哈希）。测量噪声/编码器量化、GitHub Actions（当前 `gh` token 缺 `workflow` scope，不能声称 CI 绿灯）、`docs/report.md` 与 `v1.0.0` Release 仍未完成。本地的 179 项通过（W4 时 123、W5 后 154、W6 后 179）不等于远端 CI 通过。
 
 ## 6. 与 W2/W3 文档的关系
 
