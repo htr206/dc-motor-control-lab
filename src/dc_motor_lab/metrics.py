@@ -15,6 +15,9 @@
   带内样本不足或到仿真结束仍在带外时返回 ``None``。
 - **稳态误差**：用末尾 ``tail_fraction``（默认最后 10%）的样本均值估计
   稳态转速，``|target - mean(y_tail)|``，单位 rad/s，并同时给出相对值。
+- **尾窗峰峰值**：末尾 ``tail_fraction`` 窗口内的最大值与最小值之差，单位
+  rad/s。持续振荡的响应即使均值接近给定值，尾窗峰峰值仍会很大；将它
+  与稳态误差、调节时间一起看，避免只用均值误判“已经稳定”。
 - **扰动恢复时间**：从负载扰动时刻起，用同一个 2% 误差带计算的调节时间。
 - **最大跌落**：扰动之后相对于 ``target`` 的最大下降量（rad/s）。
 
@@ -237,6 +240,19 @@ def steady_state_error(
     tail_count = max(1, int(math.ceil(y_arr.size * tail_fraction)))
     tail_mean = float(np.mean(y_arr[-tail_count:]))
     return abs(target - tail_mean)
+
+
+def tail_peak_to_peak(
+    y: ArrayLike,
+    *,
+    tail_fraction: float = DEFAULT_TAIL_FRACTION,
+) -> float:
+    """末尾 ``tail_fraction`` 窗口内的峰峰值（最大值减小值），用于识别持续振荡。"""
+    y_arr = _as_signal(y)
+    tail_fraction = _validate_tail_fraction(tail_fraction)
+    tail_count = max(1, int(math.ceil(y_arr.size * tail_fraction)))
+    tail = y_arr[-tail_count:]
+    return float(np.max(tail) - np.min(tail))
 
 
 def compute_step_metrics(

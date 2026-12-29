@@ -12,6 +12,7 @@ from dc_motor_lab.metrics import (
     rise_time,
     settling_time,
     steady_state_error,
+    tail_peak_to_peak,
 )
 
 
@@ -113,6 +114,17 @@ def test_steady_state_error_uses_tail_mean():
     assert steady_state_error([90.0, 98.0, 99.0, 100.0], 100.0, tail_fraction=0.5) == pytest.approx(0.5)
     assert steady_state_error([80.0, 90.0, 95.0, 96.0], 100.0, tail_fraction=0.5) == pytest.approx(4.5)
     assert steady_state_error([80.0, 90.0, 95.0, 96.0], 100.0, tail_fraction=1.0) == pytest.approx(9.75)
+
+
+def test_tail_peak_to_peak_reveals_sustained_oscillation():
+    # 对称振荡的均值可以等于 100（稳态误差为 0），但峰峰值并不为 0。
+    y = np.array([0.0, 80.0, 90.0, 100.0, 90.0, 110.0, 90.0, 110.0])
+    assert steady_state_error(y, 100.0, tail_fraction=0.5) == pytest.approx(0.0)
+    assert tail_peak_to_peak(y, tail_fraction=0.5) == pytest.approx(20.0)
+    assert tail_peak_to_peak(y, tail_fraction=1.0) == pytest.approx(110.0)
+    # 4*0.5 -> 末尾 2 个点 [100, 110]。
+    assert tail_peak_to_peak([90.0, 99.0, 100.0, 110.0], tail_fraction=0.5) == pytest.approx(10.0)
+    assert tail_peak_to_peak([100.0, 100.0, 100.0]) == 0.0
 
 
 def test_disturbance_metrics_on_hand_calculated_sequence():
