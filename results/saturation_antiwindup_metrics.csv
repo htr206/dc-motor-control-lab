@@ -1,0 +1,4 @@
+case,kp,ki,kd,ts_s,setpoint_rad_s,voltage_limit_V,anti_windup,rise_time_s,overshoot_percent,settling_time_s,steady_state_error_rad_s,steady_state_error_percent,peak_speed_rad_s,peak_voltage_demand_V,peak_applied_voltage_V,saturated_time_s
+unlimited,1,5,0.002,0.01,120,,,0.022723,1.512251,0.029837,0.000000,0.000000,121.814701,126.000000,126.000000,0.000000
+limited_no_aw,1,5,0.002,0.01,120,12,False,0.136605,27.635524,0.797757,0.000001,0.000001,153.162628,126.000000,12.000000,0.250000
+limited_aw,1,5,0.002,0.01,120,12,True,0.136605,0.000000,0.310326,0.000000,0.000000,120.000000,120.000000,12.000000,0.150000
