@@ -1,4 +1,7 @@
-"""可复现的实验：开环阶跃，以及闭环 P/PI/PID 对比的数据生成与 CSV 输出。"""
+"""可复现的实验：开环阶跃、P/PI/PID 对比、限幅/anti-windup 对照与负载扰动。
+
+所有实验都输出带单位的 CSV，并在 :mod:`dc_motor_lab.plotting` 中生成对应图。
+"""
 
 from __future__ import annotations
 
@@ -13,7 +16,12 @@ from numpy.typing import NDArray
 
 from .closed_loop import ClosedLoopResult, simulate_closed_loop
 from .control import PIDController
-from .metrics import StepMetrics, compute_step_metrics
+from .metrics import (
+    DisturbanceMetrics,
+    StepMetrics,
+    compute_disturbance_metrics,
+    compute_step_metrics,
+)
 from .model import (
     NOMINAL_MOTOR,
     FirstOrderMotor,
@@ -248,4 +256,301 @@ def write_controller_metrics_csv(
                     "steady_state_error_percent": f"{metrics.steady_state_error_percent:.6f}",
                 }
             )
+    return path
+
+
+@dataclass(frozen=True)
+class AntiWindupCase:
+    """限幅/anti-windup 对照中的一个案例。"""
+
+    key: str
+    label: str
+    output_limit: float | None
+    anti_windup: bool | None
+
+
+# 无限幅参考是理想对照，并非真实电机条件；限幅案例才施加 ±12 V。
+ANTI_WINDUP_CASES: tuple[AntiWindupCase, ...] = (
+    AntiWindupCase("unlimited", "No voltage limit (ideal reference)", None, None),
+    AntiWindupCase("limited_no_aw", "Limit ±12 V, anti-windup off", 12.0, False),
+    AntiWindupCase("limited_aw", "Limit ±12 V, anti-windup on", 12.0, True),
+)
+ANTI_WINDUP_LABELS: dict[str, str] = {case.key: case.label for case in ANTI_WINDUP_CASES}
+
+
+def simulate_anti_windup_comparison(
+    *,
+    setpoint: float = 120.0,
+    duration: float = 4.0,
+    dt: float = 0.01,
+    kp: float = 1.0,
+    ki: float = 5.0,
+    kd: float = 0.002,
+) -> dict[str, ClosedLoopResult]:
+    """用同一组 PID 增益对比无限幅参考、限幅关 AW、限幅开 AW。
+
+    - ``unlimited``：不给电压限幅（anti-windup 不参与），作为理想参考；
+    - ``limited_no_aw``：施加 ±12 V 限幅并关闭 anti-windup；
+    - ``limited_aw``：施加 ±12 V 限幅并开启条件积分 anti-windup。
+
+    默认增益与 P/PI/PID 对比中的 PID 相同（Kp=1、Ki=5、Kd=0.002），
+    给定 120 rad/s、Ts=0.01 s，便于把差异归因于限幅与 anti-windup。
+    """
+    results: dict[str, ClosedLoopResult] = {}
+    for case in ANTI_WINDUP_CASES:
+        # 无限幅时 AW 永远不会触发；用 True 仅表示该参考不关闭任何保护。
+        anti_windup = True if case.output_limit is None else bool(case.anti_windup)
+        controller = PIDController(
+            kp=kp,
+            ki=ki,
+            kd=kd,
+            dt=dt,
+            output_limit=case.output_limit,
+            anti_windup=anti_windup,
+        )
+        results[case.key] = simulate_closed_loop(
+            controller,
+            setpoint=setpoint,
+            duration=duration,
+        )
+    return results
+
+
+def saturated_time_s(result: ClosedLoopResult) -> float:
+    """控制器限幅前需求超出输出限幅的累计时长（按实际施加区间计），单位 s。"""
+    limit = result.controller.output_limit
+    if limit is None:
+        return 0.0
+    # 最后一个样本只是复制前一区间，不重复计时。
+    over = np.abs(result.voltage_unsaturated[:-1]) > limit + 1e-12
+    return float(np.count_nonzero(over) * result.dt)
+
+
+def write_anti_windup_metrics_csv(
+    results: Mapping[str, ClosedLoopResult],
+    path: str | Path,
+) -> Path:
+    """写出限幅/anti-windup 对照指标；无压限案例的限幅与 AW 栏留空。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cases = {case.key: case for case in ANTI_WINDUP_CASES}
+    fieldnames = [
+        "case",
+        "kp",
+        "ki",
+        "kd",
+        "ts_s",
+        "setpoint_rad_s",
+        "voltage_limit_V",
+        "anti_windup",
+        "rise_time_s",
+        "overshoot_percent",
+        "settling_time_s",
+        "steady_state_error_rad_s",
+        "steady_state_error_percent",
+        "peak_speed_rad_s",
+        "peak_voltage_demand_V",
+        "peak_applied_voltage_V",
+        "saturated_time_s",
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for key, result in results.items():
+            metrics: StepMetrics = compute_step_metrics(
+                result.t, result.speed, result.setpoint
+            )
+            controller = result.controller
+            case = cases.get(key)
+            anti_windup = (
+                case.anti_windup
+                if case is not None
+                else bool(controller.anti_windup)
+            )
+            writer.writerow(
+                {
+                    "case": key,
+                    "kp": f"{controller.kp:g}",
+                    "ki": f"{controller.ki:g}",
+                    "kd": f"{controller.kd:g}",
+                    "ts_s": f"{result.dt:g}",
+                    "setpoint_rad_s": f"{result.setpoint:g}",
+                    "voltage_limit_V": (
+                        ""
+                        if controller.output_limit is None
+                        else f"{controller.output_limit:g}"
+                    ),
+                    "anti_windup": "" if anti_windup is None else str(anti_windup),
+                    "rise_time_s": _format_metric(metrics.rise_time_s),
+                    "overshoot_percent": f"{metrics.overshoot_percent:.6f}",
+                    "settling_time_s": _format_metric(metrics.settling_time_s),
+                    "steady_state_error_rad_s": f"{metrics.steady_state_error_rad_s:.6f}",
+                    "steady_state_error_percent": f"{metrics.steady_state_error_percent:.6f}",
+                    "peak_speed_rad_s": f"{float(np.max(result.speed)):.6f}",
+                    "peak_voltage_demand_V": (
+                        f"{float(np.max(np.abs(result.voltage_unsaturated))):.6f}"
+                    ),
+                    "peak_applied_voltage_V": (
+                        f"{float(np.max(np.abs(result.voltage))):.6f}"
+                    ),
+                    "saturated_time_s": f"{saturated_time_s(result):.6f}",
+                }
+            )
+    return path
+
+
+LOAD_STEP_TIME_S = 2.0
+LOAD_STEP_TORQUE_NM = 0.4
+LOAD_DURATION_S = 5.0
+
+
+def simulate_load_disturbance_comparison(
+    *,
+    setpoint: float = 120.0,
+    duration: float = LOAD_DURATION_S,
+    dt: float = 0.01,
+    load_step_time: float = LOAD_STEP_TIME_S,
+    load_step_torque: float = LOAD_STEP_TORQUE_NM,
+    output_limit: float | None = 12.0,
+    anti_windup: bool = True,
+) -> dict[str, ClosedLoopResult]:
+    """在稳态附近施加负载转矩阶跃，对比 P、PI、PID 的扰动恢复。
+
+    默认：r=120 rad/s、Ts=0.01 s、5 s 仿真，t=2.0 s 起额外施加 0.4 N·m
+    负载；限幅 ±12 V、anti-windup 开启。负载阶跃必须发生在仿真结束之前。
+    """
+    duration = float(duration)
+    load_step_time = float(load_step_time)
+    if not math.isfinite(load_step_time) or not 0.0 <= load_step_time < duration:
+        raise ValueError(
+            f"load_step_time 必须位于 [0, {duration:g}) s 内，收到 {load_step_time!r}"
+        )
+    results: dict[str, ClosedLoopResult] = {}
+    for spec in CONTROLLER_SPECS:
+        controller = PIDController(
+            kp=spec.kp,
+            ki=spec.ki,
+            kd=spec.kd,
+            dt=dt,
+            output_limit=output_limit,
+            anti_windup=anti_windup,
+        )
+        results[spec.name] = simulate_closed_loop(
+            controller,
+            setpoint=setpoint,
+            duration=duration,
+            load_step_time=load_step_time,
+            load_step_torque=load_step_torque,
+        )
+    return results
+
+
+def load_step_info(result: ClosedLoopResult) -> tuple[float, float]:
+    """从轨迹中找出第一个负载阶跃的 (发生时刻 s, 阶跃幅值 N·m)。"""
+    load = result.load_torque
+    changed = np.flatnonzero(np.abs(np.diff(load)) > 1e-12)
+    if changed.size == 0:
+        raise ValueError("轨迹中没有负载阶跃")
+    index = int(changed[0]) + 1
+    return float(result.t[index]), float(load[index] - load[0])
+
+
+def write_load_disturbance_metrics_csv(
+    results: Mapping[str, ClosedLoopResult],
+    path: str | Path,
+) -> Path:
+    """写出负载扰动指标；无法恢复（如 P）的恢复时间留空，不填 0。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = [
+        "controller",
+        "kp",
+        "ki",
+        "kd",
+        "ts_s",
+        "setpoint_rad_s",
+        "voltage_limit_V",
+        "anti_windup",
+        "load_step_time_s",
+        "load_step_torque_Nm",
+        "max_drop_rad_s",
+        "max_drop_percent",
+        "recovery_time_s",
+        "steady_state_error_rad_s",
+        "steady_state_error_percent",
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for name, result in results.items():
+            step_time, step_torque = load_step_info(result)
+            metrics: DisturbanceMetrics = compute_disturbance_metrics(
+                result.t,
+                result.speed,
+                result.setpoint,
+                t_disturbance=step_time,
+            )
+            controller = result.controller
+            writer.writerow(
+                {
+                    "controller": name,
+                    "kp": f"{controller.kp:g}",
+                    "ki": f"{controller.ki:g}",
+                    "kd": f"{controller.kd:g}",
+                    "ts_s": f"{result.dt:g}",
+                    "setpoint_rad_s": f"{result.setpoint:g}",
+                    "voltage_limit_V": (
+                        ""
+                        if controller.output_limit is None
+                        else f"{controller.output_limit:g}"
+                    ),
+                    "anti_windup": str(controller.anti_windup),
+                    "load_step_time_s": f"{step_time:g}",
+                    "load_step_torque_Nm": f"{step_torque:g}",
+                    "max_drop_rad_s": f"{metrics.max_drop_rad_s:.6f}",
+                    "max_drop_percent": (
+                        f"{100.0 * metrics.max_drop_rad_s / result.setpoint:.6f}"
+                    ),
+                    "recovery_time_s": _format_metric(metrics.recovery_time_s),
+                    "steady_state_error_rad_s": f"{metrics.steady_state_error_rad_s:.9f}",
+                    "steady_state_error_percent": f"{metrics.steady_state_error_percent:.9f}",
+                }
+            )
+    return path
+
+
+def write_load_disturbance_traces_csv(
+    results: Mapping[str, ClosedLoopResult],
+    path: str | Path,
+) -> Path:
+    """把所有控制器在负载阶跃实验中的完整轨迹写成一张长表。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = [
+        "controller",
+        "time_s",
+        "setpoint_rad_s",
+        "speed_rad_s",
+        "speed_rpm",
+        "voltage_V",
+        "voltage_unsaturated_V",
+        "load_torque_Nm",
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        for name, result in results.items():
+            for k in range(result.t.size):
+                writer.writerow(
+                    [
+                        name,
+                        f"{result.t[k]:.6f}",
+                        f"{result.setpoint:.6f}",
+                        f"{result.speed[k]:.10f}",
+                        f"{result.speed_rpm[k]:.6f}",
+                        f"{result.voltage[k]:.6f}",
+                        f"{result.voltage_unsaturated[k]:.6f}",
+                        f"{result.load_torque[k]:.6f}",
+                    ]
+                )
     return path
