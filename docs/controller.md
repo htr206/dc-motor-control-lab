@@ -8,7 +8,7 @@
 - `src/dc_motor_lab/experiments.py`：P/PI/PID 对比与 CSV；
 - `src/dc_motor_lab/plotting.py`、`cli.py`：图和命令。
 
-> 本版使用教学用标称参数和一阶理想模型；W2–W4 的基线不含噪声、测量延迟和真实硬件。限幅/anti-windup 的**对照实验图**与负载扰动恢复已由 W4 的 [engineering.md](engineering.md) 给出；W5 的采样周期与一拍测量延迟对照见 [digital.md](digital.md)；K/τ 参数摄动留在后续里程碑。本文件保留 W2/W3 的控制器、闭环仿真、指标与基线对比。
+> 本版使用教学用标称参数和一阶理想模型；W2–W4 的基线不含噪声、测量延迟和真实硬件。限幅/anti-windup 的**对照实验图**与负载扰动恢复已由 W4 的 [engineering.md](engineering.md) 给出；W5 的采样周期与一拍测量延迟对照见 [digital.md](digital.md)；W6 的 K/τ 参数摄动见 [robustness.md](robustness.md)。本文件保留 W2/W3 的控制器、闭环仿真、指标与基线对比。
 
 ## 1. 闭环结构与时序
 
@@ -178,12 +178,13 @@ Kp = 1.0 V/(rad/s), Ki = 5.0 V/rad, Kd = 0.002 V·s²/rad
 - 闭环：默认 PID 的终值与指标、P 的解析稳态误差 `120 - 120×20/21`、无 anti-windup 的过冲与有 anti-windup 的对比、负载阶跃下的最大跌落/恢复、零控制器时精确 ZOH 退化到一阶指数衰减、输入不被修改、非法时长与负载参数；
 - 实验与 CLI：P/PI/PID 共享条件、CSV 列与行数、PNG 生成、错误参数提示；
 - W4 的限幅/anti-windup 三案例、饱和时长、负载阶跃轨迹与恢复指标（golden 数值、CSV 空值、非法参数、CLI 端到端），详见 [engineering.md](engineering.md)。
-- W5 的采样周期/测量延迟实验、尾窗峰峰值、调节时间双样本口径（#9 回归）、延迟轨迹列与 CLI，详见 [digital.md](digital.md)；当前本地全量 154 项测试。
+- W5 的采样周期/测量延迟实验、尾窗峰峰值、调节时间双样本口径（#9 回归）、延迟轨迹列与 CLI，详见 [digital.md](digital.md)。
+- W6 的 K/τ 参数摄动 45 点网格、固定增益边界、2 拍尾窗与 D/AW 探索性对照，详见 [robustness.md](robustness.md)；当前本地全量 179 项测试。
 
 ## 7. 局限与下一步
 
 1. **限幅/anti-windup 与负载扰动**：正式对照、条件、机制解释与局限已由 W4 的 [engineering.md](engineering.md) 给出；本文件不再重复。
 2. **采样周期、一拍延迟、噪声**：采样周期与一拍测量延迟的正式对照已由 W5 的 [digital.md](digital.md) 给出；测量噪声、编码器量化/滤波仍未做。W2–W4 基线仍是 `Ts = 0.01 s`、无延迟、无噪声。
-3. **参数摄动**：尚未做；只使用 `K = 20`、`τ = 0.25 s` 的标称值。
+3. **参数摄动**：W6 的 [robustness.md](robustness.md) 已给出 `K = 8–40`、`τ = 0.125–0.5 s` 的 45 点固定增益边界；W2–W5 的正式结果仍只使用 `K = 20`、`τ = 0.25 s` 的标称值，不把摄动结果混入旧基线。
 4. **CI 与报告**：GitHub Actions 仍待 `workflow` 权限；`docs/report.md`、最终 Release 仍待完成。
 5. **硬件**：没有实测数据，所有结果都是教学标称参数下的仿真。
