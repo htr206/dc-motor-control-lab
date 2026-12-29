@@ -1,11 +1,7 @@
-"""Print the package version while the experiment CLI is being built."""
+"""允许通过 ``python -m dc_motor_lab`` 运行命令行实验。"""
 
-from . import __version__
-
-
-def main() -> None:
-    print(f"dc-motor-control-lab {__version__}")
+from .cli import main
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

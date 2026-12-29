@@ -2,7 +2,7 @@
 
 用 Python 把自动控制原理中的建模、PID 和时域指标，做成一个可运行、可复现、能讲清楚的实验项目。
 
-> 项目状态：学习进行中（2026-12-29）。当前仓库里只有环境、项目骨架和文档，**还没有电机模型、控制算法、仿真图、指标计算或测试**。下面“计划做”的内容均未实现；每完成一项，会附上对应的代码、结果与验证证据。
+> 项目状态：学习进行中（2026-12-29）。第 1 周里程碑 [`v0.1.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.1.0) 已发布。**已完成**：环境与骨架、一阶电机模型、精确 ZOH 离散、开环阶跃图与 CSV、48 项 pytest 测试。**尚未完成**：PID 控制器、电压限幅与抗积分饱和、负载扰动、自动时域指标、采样/参数摄动实验、GitHub Actions 和 `v1.0.0` Release。下面未勾选的“计划做”条目都还没有实现。
 
 ## 问题定义
 
@@ -19,25 +19,34 @@
 | 外部扰动 | T_L(t) | 负载转矩 | N·m | 在负载扰动实验中按阶跃形式加入 |
 | 转速给定 | r(t) | 目标转速 | rad/s | 计划做从初始值到目标值的阶跃 |
 
-计划采用的一阶模型为：
+采用的一阶模型为：
 
 ```text
 G(s) = Ω(s)/U(s) = K / (τs + 1)
 ```
 
 - K：稳态增益，单位 (rad/s)/V；τ：时间常数，单位 s。
-- 假设：忽略电枢电感，转速工作点附近线性化，磁路不饱和；这是教学用简化模型，适用范围会在 `docs/model.md` 中说明。
-- 目前尚未标定：K、τ、U_max、采样周期 T_s、目标转速，以及各项指标的具体阈值。它们会在建模和整定时确定，并给出单位和依据，不凭空写死。
+- 假设：忽略电枢电感，转速工作点附近线性化，磁路不饱和；这是教学用简化模型，适用范围、物理参数来源与推导见 [docs/model.md](docs/model.md)。
+- 已确定的标称参数：K = 20 (rad/s)/V，τ = 0.25 s，U_max = 12 V，负载系数 K_L = 200 (rad/s)/(N·m)。
+- 尚未确定：闭环目标转速、采样周期 T_s、PID 参数和各项指标的具体阈值。它们会在控制设计与整定阶段确定，并给出单位和依据，不凭空写死。
 
 **约束**：电压限幅 |u| ≤ U_max；控制器按固定采样周期 T_s 离散执行；模型只在上述简化假设与工作点附近成立。
 
 **评价指标**：上升时间、超调量、调节时间（暂定 2% 误差带）、稳态误差、负载扰动后的恢复时间。指标定义和边界条件会先写清，再用自动计算而不是目测。
 
+### 已完成：开环阶跃验证（u = 6 V）
+
+![一阶直流电机开环阶跃响应](results/open_loop_step.png)
+
+- 理论稳态 `K·u = 120 rad/s`（约 1146 rpm）；仿真到 `6τ = 1.5 s` 时为 119.703 rad/s（99.752%）。
+- 在 `t = τ = 0.25 s` 处为 75.854 rad/s，即理论终值的 63.212%。
+- 图和 CSV 可由 `python -m dc_motor_lab open-loop` 重新生成；模型假设、参数推导和数值校验见 [docs/model.md](docs/model.md)。
+
 ## 范围与非目标
 
 ### v1.0 计划做
 
-- [ ] 一阶直流电机模型：参数说明、开环阶跃验证（终值、63.2% 时刻）。
+- [x] 一阶直流电机模型：参数文档、精确 ZOH 离散、开环阶跃验证（终值、63.2% 时刻）与图/CSV。
 - [ ] 离散 PID：P / PI / PID 对比；微分作用放在测量值上，避免给定突变时产生微分冲击。
 - [ ] 电压限幅，以及开启 / 关闭抗积分饱和（anti-windup）的对比。
 - [ ] 负载转矩扰动实验与恢复性能评价。
@@ -71,13 +80,16 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 
 ## 当前已经有的
 
-截至 2026-12-29，仓库里确实存在的内容：
+截至 2026-12-29，仓库里已有：
 
-- Python 虚拟环境和项目包骨架，`python -m dc_motor_lab` 当前只打印版本号 `0.1.0.dev0`。
-- 本地 Git 仓库、远端 `origin`、`main` 分支；README 和 `.gitignore` 等基础文件。
-- 第 1 周的任务 Issue 与第 2 天的范围文档工作 Issue。
+- Python 虚拟环境和项目包骨架，以及本地 Git 仓库、远端 `origin`。
+- `FirstOrderMotor` 和默认标称对象 `NOMINAL_MOTOR`（参数：K = 20、τ = 0.25 s、U_max = 12 V、K_L = 200），含解析开环阶跃和精确 ZOH 离散递推（`src/dc_motor_lab/model.py`）。
+- 开环实验命令 `python -m dc_motor_lab open-loop`，以及它生成的 `results/open_loop_step.png`、`results/open_loop_step.csv`。
+- 模型推导、假设与参数来源：[docs/model.md](docs/model.md)。
+- 48 项 pytest 测试，覆盖模型、实验数据和命令行；全部通过。
+- 第 1 周的建模 Issue `#1` 与已关闭的范围文档 Issue `#2`。
 
-**还没有**：电机模型、任何仿真、控制器、指标计算、图、pytest 用例、GitHub Actions 和 Release。上面“计划做”的条目均未被勾选。
+**还没有**：P/PI/PID 控制器、电压限幅与 anti-windup、负载扰动实验、自动时域指标、采样/参数摄动实验、GitHub Actions、`docs/report.md` 和 `v1.0.0` Release。上面“计划做”中未勾选的条目都还没有完成。
 
 ## 技术栈
 
@@ -85,27 +97,32 @@ Python 3.13 · NumPy · Matplotlib · pytest · Git / GitHub
 
 ## 本地运行
 
-在项目根目录打开 PowerShell：
+在项目根目录打开 PowerShell。查看版本（也是不带参数时的默认输出）：
 
 ```powershell
 .\.venv\Scripts\python.exe -m dc_motor_lab
 ```
 
-也可以先激活虚拟环境：
+重跑开环阶跃实验，重新生成图和 CSV：
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-python -m dc_motor_lab
+.\.venv\Scripts\python.exe -m dc_motor_lab open-loop
 ```
 
-当前输出应为：
+运行全部测试：
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+版本输出应为：
 
 ```text
-dc-motor-control-lab 0.1.0.dev0
+dc-motor-control-lab 0.1.0
 ```
 
 ## 说明
 
 - 本项目是个人自学仿真项目，不含硬件实测。
-- 电机参数将明确标为教学用标称参数，不冒充实测数据。
+- 电机参数明确标为教学用标称参数，不冒充实测数据；来源和假设见 [docs/model.md](docs/model.md)。
 - 后续实验结果会由仓库中的脚本生成，不手工编造数值。
