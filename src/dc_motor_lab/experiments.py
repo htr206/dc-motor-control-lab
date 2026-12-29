@@ -18,6 +18,7 @@ from numpy.typing import NDArray
 from .closed_loop import ClosedLoopResult, simulate_closed_loop
 from .control import PIDController
 from .metrics import (
+    DEFAULT_TAIL_FRACTION,
     DisturbanceMetrics,
     StepMetrics,
     compute_disturbance_metrics,
@@ -1020,6 +1021,520 @@ def write_parameter_sweep_traces_csv(
                         f"{speed_rpm[k]:.6f}",
                         f"{result.voltage[k]:.6f}",
                         f"{result.voltage_unsaturated[k]:.6f}",
+                    ]
+                )
+    return path
+
+
+# ---------------------------------------------------------------------------
+# W7: 测量噪声与编码器量化（PI 与 PID 的 D 噪声敏感性）
+# ---------------------------------------------------------------------------
+
+SENSOR_TS: float = 0.01
+SENSOR_DURATION: float = 8.0
+SENSOR_NOISE_STD_VALUES: tuple[float, ...] = (0.0, 0.25, 0.5, 1.0, 2.0, 4.0)
+SENSOR_ENCODER_COUNTS: tuple[int, ...] = (4096, 1024, 512, 256, 128, 64)
+SENSOR_NOISE_REPLICATES: int = 30
+SENSOR_NOISE_SEED_BASE: int = 20261229
+SENSOR_CONTROLLER_SPECS: tuple[tuple[str, float], ...] = (("PI", 0.0), ("PID", 0.002))
+SENSOR_METRIC_FIELDS: tuple[str, ...] = (
+    "rise_time_s",
+    "overshoot_percent",
+    "settling_time_s",
+    "steady_state_error_rad_s",
+    "tail_peak_to_peak_rad_s",
+    "tail_speed_std_rad_s",
+    "tail_voltage_std_V",
+    "tail_voltage_peak_to_peak_V",
+    "tail_voltage_step_rms_V",
+    "saturated_time_s",
+)
+
+
+@dataclass(frozen=True)
+class SensorMetrics:
+    """单个噪声/量化案例的指标；尾窗为完整记录最后 10%。"""
+
+    rise_time_s: float | None
+    overshoot_percent: float
+    settling_time_s: float | None
+    steady_state_error_rad_s: float
+    tail_peak_to_peak_rad_s: float
+    tail_speed_std_rad_s: float
+    tail_voltage_std_V: float
+    tail_voltage_peak_to_peak_V: float
+    tail_voltage_step_rms_V: float
+    saturated_time_s: float
+
+
+@dataclass(frozen=True)
+class SensorReplicate:
+    """一次重复运行的指标；量化案例为确定性单次运行（``seed is None``）。"""
+
+    case: str
+    seed: int | None
+    metrics: SensorMetrics
+
+
+@dataclass(frozen=True)
+class SensorCaseResult:
+    """一个 (family, controller, 噪声/计数) 案例的汇总与代表轨迹。"""
+
+    case: str
+    family: str
+    controller: str
+    kd: float
+    noise_std_rad_s: float
+    encoder_counts_per_rev: int | None
+    n_replicates: int
+    seed_first: int | None
+    seed_last: int | None
+    trace_seed: int | None
+    trace: ClosedLoopResult
+    replicates: tuple[SensorReplicate, ...]
+    n_settled: int
+    mean: dict[str, float | None]
+    sd: dict[str, float | None]
+
+
+@dataclass(frozen=True)
+class SensorExperimentResult:
+    """噪声/量化实验的 24 个案例、逐重复指标与代表轨迹。"""
+
+    cases: tuple[SensorCaseResult, ...]
+    replicates: tuple[SensorReplicate, ...]
+
+
+def sensor_quantization_step(counts_per_rev: int, ts: float) -> float:
+    """编码器每转计数对应的转速量化步长 ``2π/(counts·Ts)``，单位 rad/s。
+
+    速度由每拍的位置增量估计：一个采样周期内位置分辨率 ``2π/counts`` rad
+    对应速度分辨率 ``2π/(counts·Ts)`` rad/s。计数越多，量化越细。
+    """
+    if isinstance(counts_per_rev, bool) or not isinstance(counts_per_rev, numbers.Integral):
+        raise ValueError(f"counts_per_rev 必须是至少 2 的整数，收到 {counts_per_rev!r}")
+    counts = int(counts_per_rev)
+    if counts < 2:
+        raise ValueError(f"counts_per_rev 必须是至少 2 的整数，收到 {counts_per_rev!r}")
+    ts = float(ts)
+    if not math.isfinite(ts) or ts <= 0.0:
+        raise ValueError(f"ts 必须是有限的正数，收到 {ts!r}")
+    return float(2.0 * math.pi / (counts * ts))
+
+
+def noise_quantization_case_key(
+    family: str,
+    controller: str,
+    noise_std_rad_s: float = 0.0,
+    encoder_counts_per_rev: int | None = None,
+) -> str:
+    """噪声/量化案例的稳定标识，例如 ``noise_pid_sigma_1``、``quant_pi_counts_1024``。"""
+    if family == "noise":
+        return f"noise_{controller.lower()}_sigma_{noise_std_rad_s:g}"
+    if family == "quantization" and encoder_counts_per_rev is not None:
+        return f"quant_{controller.lower()}_counts_{encoder_counts_per_rev}"
+    raise ValueError(f"无法生成噪声/量化案例标识：family={family!r}")
+
+
+def _sensor_tail_values(result: ClosedLoopResult) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """返回尾窗真实转速样本与控制更新电压（不含末尾复制的样本）。"""
+    count = max(1, int(math.ceil(result.speed.size * DEFAULT_TAIL_FRACTION)))
+    start = max(0, result.speed.size - count)
+    speed_tail = np.asarray(result.speed[start:], dtype=float)
+    voltage_tail = np.asarray(result.voltage[start : result.speed.size - 1], dtype=float)
+    if voltage_tail.size == 0:
+        voltage_tail = np.asarray(result.voltage[:1], dtype=float)
+    return speed_tail, voltage_tail
+
+
+def _sensor_metrics(result: ClosedLoopResult) -> SensorMetrics:
+    standard = compute_step_metrics(result.t, result.speed, result.setpoint)
+    speed_tail, voltage_tail = _sensor_tail_values(result)
+    voltage_steps = np.diff(voltage_tail)
+    step_rms = float(np.sqrt(np.mean(voltage_steps * voltage_steps))) if voltage_steps.size else 0.0
+    return SensorMetrics(
+        rise_time_s=standard.rise_time_s,
+        overshoot_percent=standard.overshoot_percent,
+        settling_time_s=standard.settling_time_s,
+        steady_state_error_rad_s=standard.steady_state_error_rad_s,
+        tail_peak_to_peak_rad_s=tail_peak_to_peak(result.speed),
+        tail_speed_std_rad_s=float(np.std(speed_tail)),
+        tail_voltage_std_V=float(np.std(voltage_tail)),
+        tail_voltage_peak_to_peak_V=float(np.max(voltage_tail) - np.min(voltage_tail)),
+        tail_voltage_step_rms_V=step_rms,
+        saturated_time_s=saturated_time_s(result),
+    )
+
+
+def _validate_sensor_noise_values(values: tuple[float, ...]) -> tuple[float, ...]:
+    if not values:
+        raise ValueError("noise_stds 不能为空")
+    parsed_list: list[float] = []
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, numbers.Real):
+            raise ValueError(f"noise_stds 必须由有限的非负数组成，收到 {value!r}")
+        parsed_list.append(float(value))
+    parsed = tuple(parsed_list)
+    if len(set(parsed)) != len(parsed):
+        raise ValueError("noise_stds 不能包含重复值")
+    for value in parsed:
+        if not math.isfinite(value) or value < 0.0:
+            raise ValueError(f"noise_stds 必须由有限的非负数组成，收到 {value!r}")
+    return parsed
+
+
+def _validate_sensor_counts(values: tuple[int, ...]) -> tuple[int, ...]:
+    if not values:
+        raise ValueError("encoder_counts 不能为空")
+    parsed: list[int] = []
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+            raise ValueError(f"encoder_counts 必须是至少 2 的整数，收到 {value!r}")
+        count = int(value)
+        if count < 2:
+            raise ValueError(f"encoder_counts 必须是至少 2 的整数，收到 {value!r}")
+        parsed.append(count)
+    if len(set(parsed)) != len(parsed):
+        raise ValueError("encoder_counts 不能包含重复值")
+    return tuple(parsed)
+
+
+def _aggregate_sensor_metrics(
+    metrics_list: tuple[SensorMetrics, ...],
+) -> tuple[dict[str, float | None], dict[str, float | None]]:
+    mean: dict[str, float | None] = {}
+    sd: dict[str, float | None] = {}
+    for name in SENSOR_METRIC_FIELDS:
+        values = [
+            float(value)
+            for value in (getattr(item, name) for item in metrics_list)
+            if value is not None
+        ]
+        if not values:
+            mean[name] = None
+            sd[name] = None
+        else:
+            mean[name] = float(np.mean(values))
+            sd[name] = float(np.std(values, ddof=0))
+    return mean, sd
+
+
+def simulate_noise_quantization(
+    *,
+    setpoint: float = 120.0,
+    duration: float = SENSOR_DURATION,
+    ts: float = SENSOR_TS,
+    kp: float = 1.0,
+    ki: float = 5.0,
+    pid_kd: float = 0.002,
+    noise_stds: tuple[float, ...] = SENSOR_NOISE_STD_VALUES,
+    encoder_counts: tuple[int, ...] = SENSOR_ENCODER_COUNTS,
+    replicates: int = SENSOR_NOISE_REPLICATES,
+    seed_base: int = SENSOR_NOISE_SEED_BASE,
+) -> SensorExperimentResult:
+    """测量噪声与编码器量化对 PI/PID 的影响。
+
+    噪声家族：``noise_stds`` 中每个 σ 对 PI/PID 各跑 ``replicates`` 次，
+    相同 σ 的两个控制器使用同一组种子做配对比较（``seed_base + i``）；
+    全部重复的统计量用总体标准差（``ddof=0``）。量化家族：每个每转计数
+    deterministic 单次运行，噪声为 0。两族都保持 ``Kp/ Ki/ Ts/ r/ 8 s/
+    ±12 V/ anti-windup on/ 无延迟/ 空载`` 固定，不针对传感器条件重新整定。
+    """
+    setpoint = float(setpoint)
+    duration = float(duration)
+    ts = float(ts)
+    if not math.isfinite(setpoint) or setpoint <= 0.0:
+        raise ValueError(f"setpoint 必须是有限的正数，收到 {setpoint!r}")
+    if not math.isfinite(duration) or duration <= 0.0:
+        raise ValueError(f"duration 必须是有限的正数，收到 {duration!r}")
+    if not math.isfinite(ts) or ts <= 0.0:
+        raise ValueError(f"ts 必须是有限的正数，收到 {ts!r}")
+    steps = int(round(duration / ts))
+    if steps < 1 or abs(steps * ts - duration) > 1e-9 * max(1.0, duration):
+        raise ValueError(
+            f"duration={duration:g} s 必须是采样周期 ts={ts:g} s 的整数倍"
+        )
+    for name, value in (("kp", kp), ("ki", ki), ("pid_kd", pid_kd)):
+        numeric = float(value)
+        if not math.isfinite(numeric) or numeric < 0.0:
+            raise ValueError(f"{name} 必须是有限的非负数，收到 {value!r}")
+    kp, ki, pid_kd = float(kp), float(ki), float(pid_kd)
+    if isinstance(replicates, bool) or not isinstance(replicates, numbers.Integral):
+        raise ValueError(f"replicates 必须是正整数，收到 {replicates!r}")
+    replicates = int(replicates)
+    if replicates < 1:
+        raise ValueError(f"replicates 必须是正整数，收到 {replicates!r}")
+    if isinstance(seed_base, bool) or not isinstance(seed_base, numbers.Integral):
+        raise ValueError(f"seed_base 必须是非负整数，收到 {seed_base!r}")
+    seed_base = int(seed_base)
+    if seed_base < 0:
+        raise ValueError(f"seed_base 必须是非负整数，收到 {seed_base!r}")
+    noise_values = _validate_sensor_noise_values(tuple(noise_stds))
+    count_values = _validate_sensor_counts(tuple(encoder_counts))
+
+    cases: list[SensorCaseResult] = []
+    all_replicates: list[SensorReplicate] = []
+    for family in ("noise", "quantization"):
+        levels: tuple[float, ...] | tuple[int, ...]
+        levels = noise_values if family == "noise" else count_values
+        for level in levels:
+            for controller_name, kd in SENSOR_CONTROLLER_SPECS:
+                if family == "noise":
+                    sigma = float(level)
+                    counts = None
+                    n_reps = replicates
+                    seeds: tuple[int | None, ...] = tuple(
+                        seed_base + index for index in range(replicates)
+                    )
+                else:
+                    sigma = 0.0
+                    counts = int(level)
+                    n_reps = 1
+                    seeds = (None,)
+                case_key = noise_quantization_case_key(
+                    family, controller_name, sigma, counts
+                )
+                case_replicates: list[SensorReplicate] = []
+                trace: ClosedLoopResult | None = None
+                trace_seed: int | None = None
+                for rep_index in range(n_reps):
+                    seed = seeds[rep_index]
+                    controller = PIDController(
+                        kp=kp,
+                        ki=ki,
+                        kd=kd,
+                        dt=ts,
+                        output_limit=12.0,
+                        anti_windup=True,
+                    )
+                    result = simulate_closed_loop(
+                        controller,
+                        setpoint=setpoint,
+                        duration=duration,
+                        measurement_noise_std=sigma,
+                        measurement_noise_seed=0 if seed is None else seed,
+                        encoder_counts_per_rev=counts,
+                    )
+                    metric = _sensor_metrics(result)
+                    replicate = SensorReplicate(case=case_key, seed=seed, metrics=metric)
+                    case_replicates.append(replicate)
+                    all_replicates.append(replicate)
+                    if trace is None:
+                        trace = result
+                        trace_seed = seed
+                assert trace is not None
+                reps_tuple = tuple(case_replicates)
+                mean, sd = _aggregate_sensor_metrics(
+                    tuple(item.metrics for item in reps_tuple)
+                )
+                n_settled = sum(
+                    1 for item in reps_tuple if item.metrics.settling_time_s is not None
+                )
+                cases.append(
+                    SensorCaseResult(
+                        case=case_key,
+                        family=family,
+                        controller=controller_name,
+                        kd=kd,
+                        noise_std_rad_s=sigma,
+                        encoder_counts_per_rev=counts,
+                        n_replicates=n_reps,
+                        seed_first=seed_base if family == "noise" else None,
+                        seed_last=(
+                            seed_base + replicates - 1 if family == "noise" else None
+                        ),
+                        trace_seed=trace_seed,
+                        trace=trace,
+                        replicates=reps_tuple,
+                        n_settled=n_settled,
+                        mean=mean,
+                        sd=sd,
+                    )
+                )
+    return SensorExperimentResult(cases=tuple(cases), replicates=tuple(all_replicates))
+
+
+def _sensor_meta_fields() -> list[str]:
+    return [
+        "case",
+        "family",
+        "controller",
+        "kp",
+        "ki",
+        "kd",
+        "plant_K_rad_s_per_V",
+        "plant_tau_s",
+        "ts_s",
+        "setpoint_rad_s",
+        "duration_s",
+        "voltage_limit_V",
+        "anti_windup",
+        "noise_std_rad_s",
+        "encoder_counts_per_rev",
+        "quantization_step_rad_s",
+        "n_replicates",
+        "n_settled",
+        "settling_success_rate",
+        "seed_first",
+        "seed_last",
+        "trace_seed",
+    ]
+
+
+def write_noise_quantization_metrics_csv(
+    experiment: SensorExperimentResult,
+    path: str | Path,
+) -> Path:
+    """写出噪声/量化案例汇总：每项指标为重复运行的均值与总体标准差。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = _sensor_meta_fields()
+    for name in SENSOR_METRIC_FIELDS:
+        fieldnames.extend([f"{name}_mean", f"{name}_sd"])
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for case in experiment.cases:
+            trace = case.trace
+            controller = trace.controller
+            count_text = (
+                "" if case.encoder_counts_per_rev is None else str(case.encoder_counts_per_rev)
+            )
+            step_text = (
+                ""
+                if case.encoder_counts_per_rev is None
+                else f"{sensor_quantization_step(case.encoder_counts_per_rev, trace.dt):.10f}"
+            )
+            row: dict[str, str] = {
+                "case": case.case,
+                "family": case.family,
+                "controller": case.controller,
+                "kp": f"{controller.kp:g}",
+                "ki": f"{controller.ki:g}",
+                "kd": f"{case.kd:g}",
+                "plant_K_rad_s_per_V": f"{trace.motor.K:g}",
+                "plant_tau_s": f"{trace.motor.tau:g}",
+                "ts_s": f"{trace.dt:g}",
+                "setpoint_rad_s": f"{trace.setpoint:g}",
+                "duration_s": f"{trace.t[-1]:g}",
+                "voltage_limit_V": (
+                    "" if controller.output_limit is None else f"{controller.output_limit:g}"
+                ),
+                "anti_windup": str(bool(controller.anti_windup)),
+                "noise_std_rad_s": f"{case.noise_std_rad_s:g}",
+                "encoder_counts_per_rev": count_text,
+                "quantization_step_rad_s": step_text,
+                "n_replicates": str(case.n_replicates),
+                "n_settled": str(case.n_settled),
+                "settling_success_rate": f"{case.n_settled / case.n_replicates:.6f}",
+                "seed_first": "" if case.seed_first is None else str(case.seed_first),
+                "seed_last": "" if case.seed_last is None else str(case.seed_last),
+                "trace_seed": "" if case.trace_seed is None else str(case.trace_seed),
+            }
+            for name in SENSOR_METRIC_FIELDS:
+                row[f"{name}_mean"] = _format_metric(case.mean[name])
+                row[f"{name}_sd"] = _format_metric(case.sd[name])
+            writer.writerow(row)
+    return path
+
+
+def write_noise_quantization_replicates_csv(
+    experiment: SensorExperimentResult,
+    path: str | Path,
+) -> Path:
+    """写出每次重复运行的原始指标（噪声 30 个种子 + 量化单次运行）。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    by_case = {case.case: case for case in experiment.cases}
+    fieldnames = [
+        "case",
+        "family",
+        "controller",
+        "noise_std_rad_s",
+        "encoder_counts_per_rev",
+        "seed",
+        *SENSOR_METRIC_FIELDS,
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for replicate in experiment.replicates:
+            case = by_case[replicate.case]
+            row: dict[str, str] = {
+                "case": replicate.case,
+                "family": case.family,
+                "controller": case.controller,
+                "noise_std_rad_s": f"{case.noise_std_rad_s:g}",
+                "encoder_counts_per_rev": (
+                    ""
+                    if case.encoder_counts_per_rev is None
+                    else str(case.encoder_counts_per_rev)
+                ),
+                "seed": "" if replicate.seed is None else str(replicate.seed),
+            }
+            for name in SENSOR_METRIC_FIELDS:
+                row[name] = _format_metric(getattr(replicate.metrics, name))
+            writer.writerow(row)
+    return path
+
+
+def write_noise_quantization_traces_csv(
+    experiment: SensorExperimentResult,
+    path: str | Path,
+) -> Path:
+    """写出每个案例代表轨迹的全部逐拍样本（噪声用首个种子，量化用单次运行）。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = [
+        "case",
+        "family",
+        "controller",
+        "kd",
+        "noise_std_rad_s",
+        "encoder_counts_per_rev",
+        "quantization_step_rad_s",
+        "trace_seed",
+        "time_s",
+        "setpoint_rad_s",
+        "speed_rad_s",
+        "speed_rpm",
+        "measurement_rad_s",
+        "voltage_V",
+        "voltage_unsaturated_V",
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        for case in experiment.cases:
+            trace = case.trace
+            speed_rpm = trace.speed_rpm
+            count_text = (
+                "" if case.encoder_counts_per_rev is None else str(case.encoder_counts_per_rev)
+            )
+            step_text = (
+                ""
+                if case.encoder_counts_per_rev is None
+                else f"{sensor_quantization_step(case.encoder_counts_per_rev, trace.dt):.10f}"
+            )
+            seed_text = "" if case.trace_seed is None else str(case.trace_seed)
+            for k in range(trace.t.size):
+                writer.writerow(
+                    [
+                        case.case,
+                        case.family,
+                        case.controller,
+                        f"{case.kd:g}",
+                        f"{case.noise_std_rad_s:g}",
+                        count_text,
+                        step_text,
+                        seed_text,
+                        f"{trace.t[k]:.6f}",
+                        f"{trace.setpoint:.6f}",
+                        f"{trace.speed[k]:.10f}",
+                        f"{speed_rpm[k]:.6f}",
+                        f"{trace.measurement[k]:.10f}",
+                        f"{trace.voltage[k]:.10f}",
+                        f"{trace.voltage_unsaturated[k]:.10f}",
                     ]
                 )
     return path
