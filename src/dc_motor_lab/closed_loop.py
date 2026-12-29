@@ -55,6 +55,21 @@ class ClosedLoopResult:
     def tracking_error(self) -> NDArray[np.float64]:
         return self.setpoint - self.speed
 
+    @property
+    def measurement(self) -> NDArray[np.float64]:
+        """每次控制更新实际读取的转速测量值，长度与 ``speed`` 相同。
+
+        第 k 拍（k < steps）为 ``speed[max(0, k - delay)]``：k < d 时没有
+        历史样本，取 ``initial_speed``；k = d 时取 ``speed[0]``（初始样本，
+        也等于初始转速）。最后样本没有新的控制更新，与 ``voltage`` 一样
+        复制前一区间的值。延迟为 0 时除最后一个样本外与 ``speed`` 相同。
+        """
+        delay = self.measurement_delay_steps
+        indices = np.maximum(np.arange(self.speed.size) - delay, 0)
+        measured = np.asarray(self.speed[indices], dtype=float).copy()
+        measured[-1] = measured[-2]
+        return measured
+
 
 def simulate_closed_loop(
     controller: PIDController | None = None,
@@ -90,9 +105,10 @@ def simulate_closed_loop(
         ``load_step_torque``（N·m）。两者要么一起给出，要么都不给。
     measurement_delay_steps:
         测量延迟的拍数，非负整数（默认 0）。设为 ``d > 0`` 时，第 k 拍
-        控制器读取 ``speed[max(0, k - d)]``；前 d 拍沿用 ``initial_speed``。
-        一拍延迟的时长就是一个采样周期 ``controller.dt``，因此不同 Ts 下
-        相同拍数的实际延迟时间不同。
+        控制器读取 ``speed[max(0, k - d)]``；k < d 时用 ``initial_speed``，
+        k = d 时用 ``speed[0]``（初始样本）。在本项目常见的 ``initial_speed=0``
+        启动中，前 d+1 次更新的测量值都是 0。一拍延迟的时长就是一个采样
+        周期 ``controller.dt``，因此不同 Ts 下相同拍数的实际延迟时间不同。
 
     注意：本函数故意不把控制器输出电压强制截到 ``motor.u_max``。当
     ``controller.output_limit`` 为 ``None`` 或大于 ``motor.u_max`` 时，

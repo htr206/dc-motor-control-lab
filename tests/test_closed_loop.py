@@ -140,6 +140,8 @@ def test_default_measurement_delay_equals_explicit_zero_delay():
     assert np.array_equal(default.speed, explicit.speed)
     assert np.array_equal(default.voltage, explicit.voltage)
     assert np.array_equal(default.voltage_unsaturated, explicit.voltage_unsaturated)
+    assert np.array_equal(default.measurement[:-1], default.speed[:-1])
+    assert default.measurement[-1] == default.measurement[-2]
     assert default.measurement_delay_steps == 0
     assert explicit.measurement_delay_steps == 0
 
@@ -160,9 +162,14 @@ def test_one_step_measurement_delay_reads_previous_sample():
     assert no_delay.voltage[1] < 5.0
     assert delayed.voltage[2] == pytest.approx(no_delay.voltage[1])
     assert delayed.speed[1] == pytest.approx(no_delay.speed[1])
+    assert delayed.measurement[0] == delayed.speed[0]
+    assert delayed.measurement[1] == delayed.speed[0]
+    assert delayed.measurement[2] == pytest.approx(delayed.speed[1])
+    # 末尾样本复制前一控制区间使用的测量值。
+    assert delayed.measurement[-1] == delayed.measurement[-2]
 
 
-def test_two_step_delay_holds_initial_speed_for_first_two_updates():
+def test_two_step_delay_uses_initial_value_until_update_two():
     controller = PIDController(kp=1.0, ki=0.0, kd=0.0, dt=0.01, output_limit=None)
     no_delay = simulate_closed_loop(
         controller, setpoint=10.0, duration=0.05, initial_speed=5.0
@@ -175,8 +182,8 @@ def test_two_step_delay_holds_initial_speed_for_first_two_updates():
         measurement_delay_steps=2,
     )
     assert delayed.measurement_delay_steps == 2
-    # 前两拍没有历史测量值，都沿用 initial_speed=5：
-    # u[0] = u[1] = u[2] = 1·(10−5) = 5；u[3] 才使用 y[1]。
+    # k=0,1 没有历史测量值，直接取 initial_speed=5；k=2 取 y[0]=5。
+    # 因此 u[0] = u[1] = u[2] = 1·(10−5) = 5；k=3 才首次读到运动后的 y[1]。
     assert delayed.voltage[0] == pytest.approx(5.0)
     assert delayed.voltage[1] == pytest.approx(5.0)
     assert delayed.voltage[2] == pytest.approx(5.0)

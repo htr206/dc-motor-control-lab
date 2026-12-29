@@ -1,4 +1,4 @@
-"""命令行入口：开环阶跃、闭环 PID、P/PI/PID 对比、限幅/anti-windup 与负载扰动。"""
+"""命令行入口：开环阶跃、闭环 PID、P/PI/PID 对比、anti-windup、负载扰动与数字实现。"""
 
 from __future__ import annotations
 
@@ -11,20 +11,26 @@ from .closed_loop import simulate_closed_loop
 from .control import PIDController
 from .experiments import (
     ANTI_WINDUP_CASES,
+    SAMPLING_DELAY_DURATION,
+    SAMPLING_DELAY_PERIODS,
+    SAMPLING_DELAY_STEPS,
     load_step_info,
     saturated_time_s,
     simulate_anti_windup_comparison,
     simulate_controller_comparison,
     simulate_load_disturbance_comparison,
     simulate_open_loop_step,
+    simulate_sampling_delay_comparison,
     write_anti_windup_metrics_csv,
     write_closed_loop_csv,
     write_controller_metrics_csv,
     write_load_disturbance_metrics_csv,
     write_load_disturbance_traces_csv,
     write_open_loop_csv,
+    write_sampling_delay_metrics_csv,
+    write_sampling_delay_traces_csv,
 )
-from .metrics import compute_disturbance_metrics, compute_step_metrics
+from .metrics import compute_disturbance_metrics, compute_step_metrics, tail_peak_to_peak
 from .model import NOMINAL_MOTOR, rad_per_s_to_rpm
 from .plotting import (
     plot_anti_windup_comparison,
@@ -32,6 +38,7 @@ from .plotting import (
     plot_controller_comparison,
     plot_load_disturbance_comparison,
     plot_open_loop_step,
+    plot_sampling_delay_comparison,
 )
 
 
@@ -129,6 +136,47 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path("results"),
         help="输出目录（默认 results）",
     )
+
+    default_periods = ",".join(f"{value:g}" for value in SAMPLING_DELAY_PERIODS)
+    default_delay_steps = ",".join(str(value) for value in SAMPLING_DELAY_STEPS)
+    sampling_delay = subparsers.add_parser(
+        "sampling-delay",
+        help="对比采样周期与一拍测量延迟：同一组 PID 增益下的转速、超调、调节时间与尾窗峰峰值。",
+    )
+    sampling_delay.add_argument("--kp", type=float, default=1.0, help="比例增益 Kp（默认 1.0）")
+    sampling_delay.add_argument("--ki", type=float, default=5.0, help="积分增益 Ki（默认 5.0）")
+    sampling_delay.add_argument("--kd", type=float, default=0.002, help="微分增益 Kd（默认 0.002）")
+    sampling_delay.add_argument(
+        "--periods",
+        default=default_periods,
+        metavar="LIST",
+        help=f"逗号分隔的采样周期 Ts，单位 s（默认 {default_periods}）",
+    )
+    sampling_delay.add_argument(
+        "--delay-steps",
+        default=default_delay_steps,
+        metavar="LIST",
+        help=(
+            "逗号分隔的测量延迟拍数（默认 "
+            f"{default_delay_steps}；1 表示控制器晚一拍读取转速，实际延迟为 Ts）"
+        ),
+    )
+    sampling_delay.add_argument(
+        "--duration",
+        type=float,
+        default=SAMPLING_DELAY_DURATION,
+        help=(
+            f"每个案例的仿真时长，单位 s（默认 {SAMPLING_DELAY_DURATION:g}；"
+            "必须是所有 Ts 的公共整数倍）"
+        ),
+    )
+    sampling_delay.add_argument("--setpoint", type=float, default=120.0, help="转速给定，单位 rad/s（默认 120）")
+    sampling_delay.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("results"),
+        help="输出目录（默认 results）",
+    )
     return parser
 
 
@@ -164,6 +212,26 @@ def _run_open_loop(args: argparse.Namespace) -> int:
 
 def _format_seconds(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.3f}"
+
+
+def _parse_float_list(text: str, option: str) -> tuple[float, ...]:
+    items = [item.strip() for item in text.split(",")]
+    if not items or any(not item for item in items):
+        raise ValueError(f"{option} 必须是非空的逗号分隔数字列表，收到 {text!r}")
+    try:
+        return tuple(float(item) for item in items)
+    except ValueError as exc:
+        raise ValueError(f"{option} 必须是逗号分隔的数字，收到 {text!r}") from exc
+
+
+def _parse_int_list(text: str, option: str) -> tuple[int, ...]:
+    items = [item.strip() for item in text.split(",")]
+    if not items or any(not item for item in items):
+        raise ValueError(f"{option} 必须是非空的逗号分隔整数列表，收到 {text!r}")
+    try:
+        return tuple(int(item) for item in items)
+    except ValueError as exc:
+        raise ValueError(f"{option} 必须是逗号分隔的整数，收到 {text!r}") from exc
 
 
 def _run_closed_loop(args: argparse.Namespace) -> int:
@@ -356,6 +424,70 @@ def _run_load_disturbance(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_sampling_delay(args: argparse.Namespace) -> int:
+    periods = _parse_float_list(args.periods, "periods")
+    delay_steps = _parse_int_list(args.delay_steps, "delay-steps")
+    results = simulate_sampling_delay_comparison(
+        setpoint=args.setpoint,
+        duration=args.duration,
+        sampling_periods=periods,
+        delay_steps=delay_steps,
+        kp=args.kp,
+        ki=args.ki,
+        kd=args.kd,
+    )
+    metrics = {
+        name: compute_step_metrics(result.t, result.speed, result.setpoint)
+        for name, result in results.items()
+    }
+    output_dir: Path = args.output_dir
+    metrics_path = write_sampling_delay_metrics_csv(
+        results, output_dir / "sampling_delay_metrics.csv"
+    )
+    traces_path = write_sampling_delay_traces_csv(
+        results, output_dir / "sampling_delay_traces.csv"
+    )
+    png_path = plot_sampling_delay_comparison(
+        results,
+        metrics,
+        output_dir / "sampling_delay.png",
+    )
+    first = next(iter(results.values()))
+    print(
+        f"Sampling period / measurement delay: r = {first.setpoint:g} rad/s, "
+        f"Kp={first.controller.kp:g}, Ki={first.controller.ki:g}, Kd={first.controller.kd:g}, "
+        f"u_limit = ±{first.controller.output_limit:g} V, "
+        f"anti-windup = {'on' if first.controller.anti_windup else 'off'}, "
+        f"duration = {first.t[-1]:g} s"
+    )
+    print(
+        f"{'Ts_s':>6} {'delay_steps':>11} {'delay_ms':>8} {'rise_s':>7} {'OS_%':>7} "
+        f"{'settle_s':>8} {'sse_rad_s':>9} {'sse_%':>7} {'tail_pp':>8} {'sat_s':>6}"
+    )
+    for name, result in results.items():
+        metric = metrics[name]
+        delay_ms = 1000.0 * result.dt * result.measurement_delay_steps
+        print(
+            f"{result.dt:>6g} {result.measurement_delay_steps:>11d} {delay_ms:>8.1f} "
+            f"{_format_seconds(metric.rise_time_s):>7} {metric.overshoot_percent:>7.2f} "
+            f"{_format_seconds(metric.settling_time_s):>8} "
+            f"{metric.steady_state_error_rad_s:>9.3f} "
+            f"{metric.steady_state_error_percent:>7.2f} "
+            f"{tail_peak_to_peak(result.speed):>8.1f} "
+            f"{saturated_time_s(result):>6.2f}"
+        )
+    print("Note: n/a = not inside and staying in the ±2% band by the end of the record.")
+    print(
+        "Note: delay_steps = 1 means the controller reads the previous sample; "
+        "its actual delay is Ts (delay_ms column)."
+    )
+    print("Note: tail_pp = peak-to-peak of the last 10% of the record; sat_s = time demand exceeds ±12 V.")
+    print(f"Saved: {metrics_path}")
+    print(f"Saved: {traces_path}")
+    print(f"Saved: {png_path}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -387,6 +519,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "load-disturbance":
         try:
             return _run_load_disturbance(args)
+        except ValueError as exc:
+            parser.error(str(exc))
+
+    if args.command == "sampling-delay":
+        try:
+            return _run_sampling_delay(args)
         except ValueError as exc:
             parser.error(str(exc))
 
