@@ -7,6 +7,17 @@
 默认读取当前拍的转速。可选的 ``measurement_delay_steps`` 模拟数字实现中的
 测量延迟：第 k 拍控制器看到的是 ``speed[max(0, k - d)]``，延迟期间沿用初始
 测量值（没有“负时间”的历史数据）。延迟一拍的实际时长等于一个采样周期。
+
+可选的传感器模型（默认关闭，不影响 W2–W6 的任何结果）：
+
+- ``measurement_noise_std > 0`` 时，每次控制更新读取的测量值加上独立同分布的
+  零均值高斯噪声（rad/s），由 ``measurement_noise_seed`` 固定随机序列；
+- ``encoder_counts_per_rev`` 非 ``None`` 时，再把测量值量化到最近的整数编码器
+  计数所对应的转速分辨率 ``2π / (counts · Ts)``（rad/s）。
+
+噪声在延迟之后、量化之前加到当拍控制器读到的值上。真实对象转速 ``speed``
+不叠加噪声；只有测量通道和控制器看到噪声。延迟与噪声/量化可以同时给出，
+但本项目的正式实验分别单独扫描它们。
 """
 
 from __future__ import annotations
@@ -30,7 +41,9 @@ class ClosedLoopResult:
     限幅前想给出的电压，用来观察饱和与积分饱和。``load_torque[k]`` 是
     区间 ``[t[k], t[k+1])`` 内施加的负载转矩；最后一个样本复制前一区间的值。
     ``measurement_delay_steps`` 记录本次仿真使用的测量延迟拍数（0 表示
-    控制器读取当前拍转速）。
+    控制器读取当前拍转速）。``measurement`` 是控制器每一拍真正读到的值
+    （已含延迟、噪声与量化；最后一行复制前一区间）。``measurement_noise_std``、
+    ``measurement_noise_seed`` 与 ``encoder_counts_per_rev`` 记录本次传感器模型。
     """
 
     motor: FirstOrderMotor
@@ -41,7 +54,11 @@ class ClosedLoopResult:
     voltage: NDArray[np.float64]
     voltage_unsaturated: NDArray[np.float64]
     load_torque: NDArray[np.float64]
+    measurement: NDArray[np.float64]
     measurement_delay_steps: int = 0
+    measurement_noise_std: float = 0.0
+    measurement_noise_seed: int = 0
+    encoder_counts_per_rev: int | None = None
 
     @property
     def dt(self) -> float:
@@ -55,22 +72,6 @@ class ClosedLoopResult:
     def tracking_error(self) -> NDArray[np.float64]:
         return self.setpoint - self.speed
 
-    @property
-    def measurement(self) -> NDArray[np.float64]:
-        """每次控制更新实际读取的转速测量值，长度与 ``speed`` 相同。
-
-        第 k 拍（k < steps）为 ``speed[max(0, k - delay)]``：k < d 时没有
-        历史样本，取 ``initial_speed``；k = d 时取 ``speed[0]``（初始样本，
-        也等于初始转速）。最后样本没有新的控制更新，与 ``voltage`` 一样
-        复制前一区间的值。延迟为 0 时除最后一个样本外与 ``speed`` 相同。
-        """
-        delay = self.measurement_delay_steps
-        indices = np.maximum(np.arange(self.speed.size) - delay, 0)
-        measured = np.asarray(self.speed[indices], dtype=float).copy()
-        measured[-1] = measured[-2]
-        return measured
-
-
 def simulate_closed_loop(
     controller: PIDController | None = None,
     *,
@@ -82,6 +83,9 @@ def simulate_closed_loop(
     load_step_time: float | None = None,
     load_step_torque: float = 0.0,
     measurement_delay_steps: int = 0,
+    measurement_noise_std: float = 0.0,
+    measurement_noise_seed: int = 0,
+    encoder_counts_per_rev: int | None = None,
 ) -> ClosedLoopResult:
     """用精确 ZOH 模型仿真恒给定转速下的离散闭环响应。
 
@@ -109,6 +113,16 @@ def simulate_closed_loop(
         k = d 时用 ``speed[0]``（初始样本）。在本项目常见的 ``initial_speed=0``
         启动中，前 d+1 次更新的测量值都是 0。一拍延迟的时长就是一个采样
         周期 ``controller.dt``，因此不同 Ts 下相同拍数的实际延迟时间不同。
+    measurement_noise_std:
+        测量噪声标准差，rad/s；有限非负数，默认 0（关闭）。大于 0 时，每个
+        控制更新给控制器读到的值加独立同分布的高斯噪声。真实转速不加噪声。
+    measurement_noise_seed:
+        噪声随机种子，非负整数（默认 0）。相同种子、相同噪声标准差会得到
+        同一串标准正态样本，便于 PI 与 PID、不同案例之间做配对比较。
+    encoder_counts_per_rev:
+        编码器每转计数，正整数或 ``None``（默认关闭量化）。给定时，每拍测得
+        的转速增量最小为 1 计数，对应转速分辨率 ``2π / (counts · dt)``；
+        控制器读到的是该分辨率的最近整数倍。计数越大，量化越细。
 
     注意：本函数故意不把控制器输出电压强制截到 ``motor.u_max``。当
     ``controller.output_limit`` 为 ``None`` 或大于 ``motor.u_max`` 时，
@@ -149,6 +163,39 @@ def simulate_closed_loop(
         raise ValueError(
             f"measurement_delay_steps 必须是非负整数，收到 {measurement_delay_steps!r}"
         )
+    if isinstance(measurement_noise_std, bool) or not isinstance(measurement_noise_std, numbers.Real):
+        raise ValueError(
+            f"measurement_noise_std 必须是有限的非负数，收到 {measurement_noise_std!r}"
+        )
+    noise_std = float(measurement_noise_std)
+    if not math.isfinite(noise_std) or noise_std < 0.0:
+        raise ValueError(
+            f"measurement_noise_std 必须是有限的非负数，收到 {measurement_noise_std!r}"
+        )
+    if isinstance(measurement_noise_seed, bool) or not isinstance(measurement_noise_seed, numbers.Integral):
+        raise ValueError(
+            f"measurement_noise_seed 必须是非负整数，收到 {measurement_noise_seed!r}"
+        )
+    noise_seed = int(measurement_noise_seed)
+    if noise_seed < 0:
+        raise ValueError(
+            f"measurement_noise_seed 必须是非负整数，收到 {measurement_noise_seed!r}"
+        )
+    if encoder_counts_per_rev is not None:
+        if isinstance(encoder_counts_per_rev, bool) or not isinstance(
+            encoder_counts_per_rev, numbers.Integral
+        ):
+            raise ValueError(
+                "encoder_counts_per_rev 必须是正整数或 None，收到 "
+                f"{encoder_counts_per_rev!r}"
+            )
+        counts = int(encoder_counts_per_rev)
+        if counts < 2:
+            raise ValueError(
+                f"encoder_counts_per_rev 必须是至少 2 的整数，收到 {encoder_counts_per_rev!r}"
+            )
+    else:
+        counts = None
 
     dt = controller.dt
     steps = int(round(duration / dt))
@@ -182,11 +229,20 @@ def simulate_closed_loop(
     voltage = np.zeros(steps + 1, dtype=float)
     voltage_unsaturated = np.zeros(steps + 1, dtype=float)
     load = np.zeros(steps + 1, dtype=float)
+    measurement = np.zeros(steps + 1, dtype=float)
     speed[0] = initial_speed
+    rng = np.random.default_rng(noise_seed) if noise_std > 0.0 else None
+    quantization_step = 2.0 * math.pi / (counts * dt) if counts is not None else None
 
     for k in range(steps):
-        measurement = float(speed[k - delay_steps] if k >= delay_steps else initial_speed)
-        applied = sim_controller.update(setpoint, measurement)
+        measured = float(speed[k - delay_steps] if k >= delay_steps else initial_speed)
+        if rng is not None:
+            measured += float(rng.normal(0.0, noise_std))
+        if quantization_step is not None:
+            # 编码器计数只能取整数：把测量值四舍五入到最近的分辨率整数倍。
+            measured = float(np.round(measured / quantization_step) * quantization_step)
+        measurement[k] = measured
+        applied = sim_controller.update(setpoint, measured)
         voltage[k] = applied
         # update() 之后 last_unsaturated 一定已被赋值。
         voltage_unsaturated[k] = float(sim_controller.last_unsaturated)  # type: ignore[arg-type]
@@ -206,6 +262,7 @@ def simulate_closed_loop(
     voltage[-1] = voltage[-2]
     voltage_unsaturated[-1] = voltage_unsaturated[-2]
     load[-1] = load[-2]
+    measurement[-1] = measurement[-2]
 
     return ClosedLoopResult(
         motor=motor,
@@ -216,5 +273,9 @@ def simulate_closed_loop(
         voltage=voltage,
         voltage_unsaturated=voltage_unsaturated,
         load_torque=load,
+        measurement=measurement,
         measurement_delay_steps=delay_steps,
+        measurement_noise_std=noise_std,
+        measurement_noise_seed=noise_seed,
+        encoder_counts_per_rev=counts,
     )

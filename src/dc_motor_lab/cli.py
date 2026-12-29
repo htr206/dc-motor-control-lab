@@ -1,8 +1,11 @@
-"""命令行入口：开环阶跃、闭环 PID、P/PI/PID 对比、anti-windup、负载扰动、数字实现与参数摄动。"""
+"""命令行入口：开环阶跃、闭环 PID、P/PI/PID 对比、anti-windup、负载扰动、
+数字实现、参数摄动、噪声/量化、以及一条命令全量复现。"""
 
 from __future__ import annotations
 
 import argparse
+import sys
+import tempfile
 from pathlib import Path
 from typing import Sequence
 
@@ -15,6 +18,10 @@ from .experiments import (
     PARAMETER_SWEEP_K_VALUES,
     PARAMETER_SWEEP_TAU_VALUES,
     PARAMETER_SWEEP_TS,
+    SENSOR_ENCODER_COUNTS,
+    SENSOR_NOISE_REPLICATES,
+    SENSOR_NOISE_SEED_BASE,
+    SENSOR_NOISE_STD_VALUES,
     SAMPLING_DELAY_DURATION,
     SAMPLING_DELAY_PERIODS,
     SAMPLING_DELAY_STEPS,
@@ -23,6 +30,7 @@ from .experiments import (
     simulate_anti_windup_comparison,
     simulate_controller_comparison,
     simulate_load_disturbance_comparison,
+    simulate_noise_quantization,
     simulate_open_loop_step,
     simulate_parameter_sweep,
     simulate_sampling_delay_comparison,
@@ -31,6 +39,9 @@ from .experiments import (
     write_controller_metrics_csv,
     write_load_disturbance_metrics_csv,
     write_load_disturbance_traces_csv,
+    write_noise_quantization_metrics_csv,
+    write_noise_quantization_replicates_csv,
+    write_noise_quantization_traces_csv,
     write_open_loop_csv,
     write_parameter_sweep_metrics_csv,
     write_parameter_sweep_traces_csv,
@@ -44,10 +55,21 @@ from .plotting import (
     plot_closed_loop_step,
     plot_controller_comparison,
     plot_load_disturbance_comparison,
+    plot_noise_quantization_summary,
+    plot_noise_quantization_traces,
     plot_open_loop_step,
     plot_parameter_sweep_heatmaps,
     plot_parameter_sweep_traces,
     plot_sampling_delay_comparison,
+)
+from .reproducibility import (
+    EXPECTED_RESULT_FILES,
+    MANIFEST_NAME,
+    REPRODUCTION_COMMANDS,
+    build_manifest,
+    diff_manifest,
+    read_manifest,
+    write_manifest,
 )
 
 
@@ -241,6 +263,78 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("results"),
         help="输出目录（默认 results）",
+    )
+
+    default_noise_stds = ",".join(f"{value:g}" for value in SENSOR_NOISE_STD_VALUES)
+    default_encoder_counts = ",".join(str(value) for value in SENSOR_ENCODER_COUNTS)
+    noise_quantization = subparsers.add_parser(
+        "noise-quantization",
+        help=(
+            "固定 PI/PID 增益，比较测量噪声（30 个配对种子）与编码器量化"
+            "对尾窗转速/施加电压抖动的影响。"
+        ),
+    )
+    noise_quantization.add_argument(
+        "--noise-stds",
+        default=default_noise_stds,
+        metavar="LIST",
+        help=(
+            "逗号分隔的高斯测量噪声标准差 σ，单位 rad/s（默认 "
+            f"{default_noise_stds}；0 表示无噪声；顺序保留、不可重复）"
+        ),
+    )
+    noise_quantization.add_argument(
+        "--encoder-counts",
+        default=default_encoder_counts,
+        metavar="LIST",
+        help=(
+            "逗号分隔的编码器每转计数（默认 "
+            f"{default_encoder_counts}；至少为 2 的整数；顺序保留、不可重复）"
+        ),
+    )
+    noise_quantization.add_argument(
+        "--replicates",
+        type=int,
+        default=SENSOR_NOISE_REPLICATES,
+        help=(
+            f"每个噪声 σ 每控制器的重复次数（默认 {SENSOR_NOISE_REPLICATES}；"
+            "PI/PID 共用同一组种子做配对比较）"
+        ),
+    )
+    noise_quantization.add_argument(
+        "--seed",
+        type=int,
+        default=SENSOR_NOISE_SEED_BASE,
+        help=f"噪声随机种子起点（默认 {SENSOR_NOISE_SEED_BASE}；第 i 次重复用 seed+i）",
+    )
+    noise_quantization.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("results"),
+        help="输出目录（默认 results）",
+    )
+
+    reproduce = subparsers.add_parser(
+        "reproduce",
+        help=(
+            "一条命令按固定顺序重跑全部 8 个实验并写出 SHA256SUMS.txt；"
+            "--verify 先核对已有结果，再在临时目录重跑并与清单比对，"
+            "不改写已有结果或清单。"
+        ),
+    )
+    reproduce.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("results"),
+        help="全部结果与 SHA256SUMS.txt 的输出/校验目录（默认 results）",
+    )
+    reproduce.add_argument(
+        "--verify",
+        action="store_true",
+        help=(
+            "要求已有结果与 SHA256SUMS.txt；先核对现有文件，再在临时目录"
+            "从零重跑全部实验并比对；不改写现有结果或清单，不一致返回 1"
+        ),
     )
     return parser
 
@@ -650,6 +744,316 @@ def _run_parameter_sweep(args: argparse.Namespace) -> int:
     return 0
 
 
+def _find_sensor_case(
+    experiment,
+    *,
+    family: str,
+    controller: str,
+    noise_std: float | None = None,
+    counts: int | None = None,
+):
+    for case in experiment.cases:
+        if case.family != family or case.controller != controller:
+            continue
+        if family == "noise" and noise_std is not None:
+            if abs(case.noise_std_rad_s - noise_std) < 1e-12:
+                return case
+        elif family == "quantization" and counts is not None:
+            if case.encoder_counts_per_rev == counts:
+                return case
+    return None
+
+
+def _run_noise_quantization(args: argparse.Namespace) -> int:
+    noise_stds = _parse_float_list(args.noise_stds, "noise-stds")
+    encoder_counts = _parse_int_list(args.encoder_counts, "encoder-counts")
+    experiment = simulate_noise_quantization(
+        noise_stds=noise_stds,
+        encoder_counts=encoder_counts,
+        replicates=args.replicates,
+        seed_base=args.seed,
+    )
+    first = experiment.cases[0]
+    trace = first.trace
+    output_dir: Path = args.output_dir
+    metrics_path = write_noise_quantization_metrics_csv(
+        experiment, output_dir / "noise_quantization_metrics.csv"
+    )
+    replicates_path = write_noise_quantization_replicates_csv(
+        experiment, output_dir / "noise_quantization_replicates.csv"
+    )
+    traces_path = write_noise_quantization_traces_csv(
+        experiment, output_dir / "noise_quantization_traces.csv"
+    )
+    summary_png = plot_noise_quantization_summary(
+        experiment, output_dir / "noise_quantization.png"
+    )
+    traces_png = plot_noise_quantization_traces(
+        experiment, output_dir / "noise_quantization_traces.png"
+    )
+
+    noise_cases = [case for case in experiment.cases if case.family == "noise"]
+    quant_cases = [case for case in experiment.cases if case.family == "quantization"]
+    noise_levels = sorted({case.noise_std_rad_s for case in noise_cases})
+    count_levels = sorted({case.encoder_counts_per_rev for case in quant_cases})
+    noise_reps = noise_cases[0].n_replicates if noise_cases else 0
+    print(
+        "Noise / quantization: "
+        f"Kp={trace.controller.kp:g}, Ki={trace.controller.ki:g}, "
+        f"Kd(PI)=0, Kd(PID)={[case.kd for case in experiment.cases if case.controller == 'PID'][0]:g}, "
+        f"Ts={trace.dt:g} s, r={trace.setpoint:g} rad/s, "
+        f"u_limit=±{trace.controller.output_limit:g} V, "
+        f"anti-windup={'on' if trace.controller.anti_windup else 'off'}, "
+        f"delay=0, duration={trace.t[-1]:g} s, no load"
+    )
+    if noise_cases:
+        print(
+            f"Noise: {len(noise_levels)} sigma levels × 2 controllers × {noise_reps} paired seeds "
+            f"({noise_cases[0].seed_first}–{noise_cases[0].seed_last}); "
+            "same seed stream for PI and PID at each σ."
+        )
+    if quant_cases:
+        print(
+            f"Quantization: {len(count_levels)} encoder resolutions × 2 controllers × 1 deterministic run; "
+            "no added noise."
+        )
+    print(
+        f"{'case':<25} {'n':>3} {'settled':>7} {'tail_pp':>8} {'speed_std':>9} "
+        f"{'u_step_rms':>10} {'settle_s':>9} {'success':>7} {'OS_%':>6}"
+    )
+    for case in experiment.cases:
+        mean = case.mean
+        print(
+            f"{case.case:<25} {case.n_replicates:>3} {case.n_settled:>7} "
+            f"{mean['tail_peak_to_peak_rad_s']:>8.2f} "
+            f"{mean['tail_speed_std_rad_s']:>9.3f} "
+            f"{mean['tail_voltage_step_rms_V']:>10.3f} "
+            f"{_format_seconds(mean['settling_time_s']):>9} "
+            f"{case.n_settled / case.n_replicates:>7.2f} "
+            f"{mean['overshoot_percent']:>6.2f}"
+        )
+    print(
+        "Note: tail = last 10% of the 8 s record. noise rows: values are the mean over repeats, "
+        "settle_s averages successful repeats only; success = n_settled / n_replicates."
+    )
+    print(
+        "Note: n/a = no repeat ended inside and staying inside the ±2% band. "
+        "True speed is noise-free; noise/quantization enters only the controller measurement. "
+        "Gains are not retuned."
+    )
+    for sigma in (0.0, 1.0, 2.0, 4.0):
+        pi_case = _find_sensor_case(
+            experiment, family="noise", controller="PI", noise_std=sigma
+        )
+        pid_case = _find_sensor_case(
+            experiment, family="noise", controller="PID", noise_std=sigma
+        )
+        if pi_case is None or pid_case is None:
+            continue
+        print(
+            f"Headline σ={sigma:g}: tail speed std PI={pi_case.mean['tail_speed_std_rad_s']:.3f}, "
+            f"PID={pid_case.mean['tail_speed_std_rad_s']:.3f} rad/s; "
+            f"u-step RMS PI={pi_case.mean['tail_voltage_step_rms_V']:.3f}, "
+            f"PID={pid_case.mean['tail_voltage_step_rms_V']:.3f} V; "
+            f"settled PI={pi_case.n_settled}/{pi_case.n_replicates}, "
+            f"PID={pid_case.n_settled}/{pid_case.n_replicates}"
+        )
+    for counts in (128, 64):
+        pi_case = _find_sensor_case(
+            experiment, family="quantization", controller="PI", counts=counts
+        )
+        pid_case = _find_sensor_case(
+            experiment, family="quantization", controller="PID", counts=counts
+        )
+        if pi_case is None or pid_case is None:
+            continue
+        print(
+            f"Headline {counts} counts/rev: settle PI="
+            f"{_format_seconds(pi_case.mean['settling_time_s'])} s, PID="
+            f"{_format_seconds(pid_case.mean['settling_time_s'])} s; "
+            f"tail p-p PI={pi_case.mean['tail_peak_to_peak_rad_s']:.3f}, "
+            f"PID={pid_case.mean['tail_peak_to_peak_rad_s']:.3f} rad/s; "
+            f"u-step RMS PI={pi_case.mean['tail_voltage_step_rms_V']:.3f}, "
+            f"PID={pid_case.mean['tail_voltage_step_rms_V']:.3f} V"
+        )
+    print(f"Saved: {metrics_path}")
+    print(f"Saved: {replicates_path}")
+    print(f"Saved: {traces_path}")
+    print(f"Saved: {summary_png}")
+    print(f"Saved: {traces_png}")
+    return 0
+
+
+def _run_reproduction_commands(output_dir: Path) -> int:
+    """按固定顺序调用各实验子命令；返回 0 或首个非零返回码。"""
+    print(
+        f"Reproduce dc-motor-control-lab {__version__}: "
+        f"{len(REPRODUCTION_COMMANDS)} experiments -> {output_dir}"
+    )
+    for index, command in enumerate(REPRODUCTION_COMMANDS, start=1):
+        print(f"\n=== [{index}/{len(REPRODUCTION_COMMANDS)}] {command} ===")
+        return_code = main([command, "--output-dir", str(output_dir)])
+        if return_code != 0:
+            print(f"Error: step {command!r} failed with exit code {return_code}.", file=sys.stderr)
+            return return_code
+    return 0
+
+
+def _check_result_names(actual: dict[str, str], output_dir: Path) -> bool:
+    expected_names = set(EXPECTED_RESULT_FILES)
+    missing = sorted(expected_names - set(actual))
+    unexpected = sorted(set(actual) - expected_names)
+    if not missing and not unexpected:
+        return True
+    print(
+        f"Error: {output_dir} does not contain exactly the expected "
+        f"{len(EXPECTED_RESULT_FILES)} result files.",
+        file=sys.stderr,
+    )
+    for name in missing:
+        print(f"  missing: {name}", file=sys.stderr)
+    for name in unexpected:
+        print(f"  unexpected: {name}", file=sys.stderr)
+    return False
+
+
+def _report_manifest_problems(
+    problems: list[str],
+    manifest_path: Path,
+    *,
+    prefix: str,
+    suffix: str,
+) -> None:
+    print(
+        f"Checksum verification FAILED: {len(problems)} of "
+        f"{len(EXPECTED_RESULT_FILES)} files differ from {manifest_path}.",
+        file=sys.stderr,
+    )
+    for problem in problems:
+        print(f"  {problem}", file=sys.stderr)
+    if prefix:
+        print(prefix, file=sys.stderr)
+    if suffix:
+        print(suffix, file=sys.stderr)
+
+
+def _run_reproduce(args: argparse.Namespace) -> int:
+    """全量复现；``--verify`` 先核对现有文件，再在临时目录重跑并比对清单。"""
+    output_dir: Path = args.output_dir
+    manifest_path = output_dir / MANIFEST_NAME
+    expected_names = set(EXPECTED_RESULT_FILES)
+
+    if not args.verify:
+        return_code = _run_reproduction_commands(output_dir)
+        if return_code != 0:
+            return return_code
+        try:
+            actual = build_manifest(output_dir)
+        except OSError as exc:
+            print(f"Error: cannot hash result files in {output_dir}: {exc}", file=sys.stderr)
+            return 1
+        if not _check_result_names(actual, output_dir):
+            return 1
+        written = write_manifest(output_dir, manifest_path)
+        print(
+            f"Checksum manifest: {written} "
+            f"({len(actual)} files, SHA-256; verify with `python -m dc_motor_lab reproduce --verify`)"
+        )
+        return 0
+
+    # --verify：核对已有清单、已有结果，再在临时目录从零重跑。任何失败都不改写
+    # 原输出目录或原清单；只有全部一致才返回 0。
+    if not manifest_path.is_file():
+        print(
+            f"Error: --verify requires an existing checksum manifest at {manifest_path}. "
+            "Run `reproduce` first.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        expected = read_manifest(manifest_path)
+    except (OSError, ValueError) as exc:
+        print(f"Error: cannot read checksum manifest {manifest_path}: {exc}", file=sys.stderr)
+        return 2
+    missing_in_manifest = sorted(expected_names - set(expected))
+    extra_in_manifest = sorted(set(expected) - expected_names)
+    if missing_in_manifest or extra_in_manifest:
+        print(
+            f"Error: {manifest_path} does not list exactly the expected "
+            f"{len(EXPECTED_RESULT_FILES)} result files.",
+            file=sys.stderr,
+        )
+        for name in missing_in_manifest:
+            print(f"  missing from manifest: {name}", file=sys.stderr)
+        for name in extra_in_manifest:
+            print(f"  unexpected in manifest: {name}", file=sys.stderr)
+        return 2
+    try:
+        existing = build_manifest(output_dir)
+    except OSError as exc:
+        print(f"Error: cannot hash existing result files in {output_dir}: {exc}", file=sys.stderr)
+        return 1
+    problems = diff_manifest(expected, existing)
+    if problems:
+        _report_manifest_problems(
+            problems,
+            manifest_path,
+            prefix=(
+                "The existing result files do not match the manifest. "
+                "Nothing was rerun, overwritten or added to the output directory."
+            ),
+            suffix=(
+                "Restore the result files (e.g. `git restore results`) or run `reproduce` "
+                "to regenerate everything and rewrite the manifest."
+            ),
+        )
+        return 1
+    print(
+        f"Verify: existing {len(existing)} result files match {manifest_path} "
+        "(SHA-256). Re-running all experiments in a temporary directory ..."
+    )
+    with tempfile.TemporaryDirectory(prefix="dc-motor-control-lab-verify-") as temp_name:
+        temp_dir = Path(temp_name)
+        return_code = _run_reproduction_commands(temp_dir)
+        if return_code != 0:
+            print(
+                "Error: a reproduction step failed during --verify; "
+                "existing outputs and manifest were left untouched.",
+                file=sys.stderr,
+            )
+            return return_code
+        try:
+            regenerated = build_manifest(temp_dir)
+        except OSError as exc:
+            print(f"Error: cannot hash regenerated result files: {exc}", file=sys.stderr)
+            return 1
+        if not _check_result_names(regenerated, temp_dir):
+            print(
+                "Error: regenerated files differ in name from the manifest; "
+                "existing outputs and manifest were left untouched.",
+                file=sys.stderr,
+            )
+            return 1
+        problems = diff_manifest(expected, regenerated)
+        if problems:
+            _report_manifest_problems(
+                problems,
+                manifest_path,
+                prefix=(
+                    "Freshly regenerated outputs differ from the manifest. "
+                    "Existing outputs and the manifest were left untouched. "
+                    "If the change is intentional, run `reproduce` without --verify."
+                ),
+                suffix="",
+            )
+            return 1
+    print(
+        f"Checksum verification PASSED: all {len(EXPECTED_RESULT_FILES)} result files "
+        f"match {manifest_path} both before and after a fresh rerun (SHA-256)."
+    )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -695,6 +1099,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _run_parameter_sweep(args)
         except ValueError as exc:
             parser.error(str(exc))
+
+    if args.command == "noise-quantization":
+        try:
+            return _run_noise_quantization(args)
+        except ValueError as exc:
+            parser.error(str(exc))
+
+    if args.command == "reproduce":
+        return _run_reproduce(args)
 
     # 保持与项目第 1 天相同的默认行为：不带参数时打印版本号。
     print(f"dc-motor-control-lab {__version__}")

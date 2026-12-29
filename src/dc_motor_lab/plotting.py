@@ -19,8 +19,11 @@ from .experiments import (
     ANTI_WINDUP_LABELS,
     OpenLoopResult,
     PARAMETER_SWEEP_TRACE_CASES,
+    SensorCaseResult,
+    SensorExperimentResult,
     load_step_info,
     saturated_time_s,
+    sensor_quantization_step,
 )
 from .metrics import (
     DisturbanceMetrics,
@@ -1647,6 +1650,432 @@ def plot_parameter_sweep_traces(
             "Shaded band = ±2% around 120 rad/s; dashed = setpoint. K=20, τ=0.125: sampling the last 0.8 s every "
             "0.1 s gives only 120.000 rad/s, yet the full 0.01 s record has SSE 4.94 and tail p-p 9.99. "
             "Metrics use the full 8 s."
+        ),
+        fontsize=7.7,
+        color="#4b5563",
+    )
+    fig.savefig(path, dpi=160, facecolor="white", metadata={"Software": "dc-motor-control-lab"})
+    plt.close(fig)
+    return path
+
+
+_SENSOR_COLORS: dict[str, str] = {"PI": "#2563eb", "PID": "#d97706"}
+
+
+def _sensor_controller_order(experiment: SensorExperimentResult) -> list[str]:
+    order: list[str] = []
+    for case in experiment.cases:
+        if case.controller not in order:
+            order.append(case.controller)
+    return order
+
+
+def _sensor_color(controller: str, index: int) -> str:
+    return _SENSOR_COLORS.get(controller, ["#2563eb", "#d97706", "#059669", "#dc2626"][index % 4])
+
+
+def _sensor_case_by(
+    experiment: SensorExperimentResult,
+    *,
+    family: str,
+    controller: str,
+    noise_std: float | None = None,
+    encoder_counts: int | None = None,
+) -> SensorCaseResult | None:
+    for case in experiment.cases:
+        if case.family != family or case.controller != controller:
+            continue
+        if family == "noise":
+            if noise_std is not None and abs(case.noise_std_rad_s - noise_std) < 1e-12:
+                return case
+        elif encoder_counts is not None and case.encoder_counts_per_rev == encoder_counts:
+            return case
+    return None
+
+
+def _sensor_trace_selection(experiment: SensorExperimentResult) -> tuple[float, int]:
+    """选临近 σ=1 rad/s 与 128 counts 的案例；自定义网格没有目标时取最近值。"""
+    noise_levels = sorted(
+        {case.noise_std_rad_s for case in experiment.cases if case.family == "noise"}
+    )
+    count_levels = sorted(
+        {
+            case.encoder_counts_per_rev
+            for case in experiment.cases
+            if case.family == "quantization" and case.encoder_counts_per_rev is not None
+        }
+    )
+    if not noise_levels:
+        raise ValueError("实验中没有 noise 案例，无法绘制噪声轨迹")
+    if not count_levels:
+        raise ValueError("实验中没有 quantization 案例，无法绘制量化轨迹")
+    positive_noise = [value for value in noise_levels if value > 0.0]
+    noise = (
+        min(positive_noise, key=lambda value: abs(value - 1.0))
+        if positive_noise
+        else noise_levels[0]
+    )
+    counts = min(count_levels, key=lambda value: abs(value - 128))
+    return float(noise), int(counts)
+
+
+def plot_noise_quantization_summary(
+    experiment: SensorExperimentResult,
+    path: str | Path,
+) -> Path:
+    """画噪声与量化对 PI/PID 尾窗性能的影响：均值、1 SD 与电压抖动。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not experiment.cases:
+        raise ValueError("experiment.cases 不能为空")
+    controllers = _sensor_controller_order(experiment)
+    kd_by_controller = {
+        case.controller: case.kd for case in experiment.cases
+    }
+
+    fig, axes = plt.subplots(2, 2, figsize=(12.4, 8.8))
+    fig.patch.set_facecolor("white")
+    fig.subplots_adjust(
+        left=0.075, right=0.975, top=0.845, bottom=0.165, hspace=0.46, wspace=0.24
+    )
+    for ax in axes.flat:
+        ax.set_facecolor("white")
+        ax.grid(True, color="#d1d5db", linewidth=0.6, alpha=0.7)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+
+    def _plot_noise(ax: plt.Axes, metric: str, ylabel: str, title: str) -> None:
+        noise_cases = [case for case in experiment.cases if case.family == "noise"]
+        for index, controller in enumerate(controllers):
+            series = sorted(
+                [case for case in noise_cases if case.controller == controller],
+                key=lambda case: case.noise_std_rad_s,
+            )
+            x = [case.noise_std_rad_s for case in series]
+            y = [case.mean[metric] if case.mean[metric] is not None else np.nan for case in series]
+            err = [case.sd[metric] if case.sd[metric] is not None else 0.0 for case in series]
+            ax.errorbar(
+                x,
+                y,
+                yerr=err,
+                marker="o",
+                markersize=5.0,
+                linewidth=1.9,
+                capsize=3.0,
+                color=_sensor_color(controller, index),
+                label=f"{controller} (Kd={kd_by_controller[controller]:g})",
+            )
+        ax.set_xlabel("Measurement noise σ (rad/s)", fontsize=9.2)
+        ax.set_ylabel(ylabel, fontsize=9.2)
+        ax.set_title(title, loc="left", fontsize=11.0, fontweight="bold", pad=8)
+        ax.set_ylim(bottom=0.0)
+        ax.legend(loc="upper left", frameon=False, fontsize=8.2)
+
+    def _plot_quant(ax: plt.Axes, metric: str, ylabel: str, title: str) -> None:
+        quant_cases = [
+            case
+            for case in experiment.cases
+            if case.family == "quantization" and case.encoder_counts_per_rev is not None
+        ]
+        counts = sorted({int(case.encoder_counts_per_rev) for case in quant_cases})
+        for index, controller in enumerate(controllers):
+            series = sorted(
+                [case for case in quant_cases if case.controller == controller],
+                key=lambda case: -int(case.encoder_counts_per_rev),
+            )
+            x = [int(case.encoder_counts_per_rev) for case in series]
+            y = [case.mean[metric] if case.mean[metric] is not None else np.nan for case in series]
+            ax.plot(
+                x,
+                y,
+                marker="o",
+                markersize=5.2,
+                linewidth=1.9,
+                color=_sensor_color(controller, index),
+                label=f"{controller} (Kd={kd_by_controller[controller]:g})",
+            )
+        ax.set_xscale("log")
+        ax.set_xlim(max(counts) * 1.22, min(counts) / 1.22)
+        ax.set_xticks(counts)
+        ax.set_xticklabels([str(value) for value in counts])
+        ax.minorticks_off()
+        ax.set_xlabel("Encoder counts per revolution (log scale; coarser →)", fontsize=9.2)
+        ax.set_ylabel(ylabel, fontsize=9.2)
+        ax.set_title(title, loc="left", fontsize=11.0, fontweight="bold", pad=8)
+        ax.set_ylim(bottom=0.0)
+        ax.legend(loc="upper left", frameon=False, fontsize=8.2)
+
+    _plot_noise(
+        axes[0, 0],
+        "tail_speed_std_rad_s",
+        "Tail speed std (rad/s)",
+        "Noise: true-speed tail ripple",
+    )
+    _plot_noise(
+        axes[0, 1],
+        "tail_voltage_step_rms_V",
+        "Tail Δu RMS (V per control step)",
+        "Noise: applied-voltage chatter",
+    )
+    _plot_quant(
+        axes[1, 0],
+        "tail_peak_to_peak_rad_s",
+        "Tail speed peak-to-peak (rad/s)",
+        "Quantization: tail speed peak-to-peak",
+    )
+    _plot_quant(
+        axes[1, 1],
+        "tail_voltage_step_rms_V",
+        "Tail Δu RMS (V per control step)",
+        "Quantization: applied-voltage chatter",
+    )
+
+    noise_reps = next(
+        (case.n_replicates for case in experiment.cases if case.family == "noise"), 0
+    )
+    seed_first = next(
+        (case.seed_first for case in experiment.cases if case.family == "noise"), None
+    )
+    seed_last = next(
+        (case.seed_last for case in experiment.cases if case.family == "noise"), None
+    )
+    fig.suptitle(
+        "Sensor non-idealities: measurement noise and encoder quantization (PI vs PID)",
+        x=0.032,
+        y=0.982,
+        ha="left",
+        fontsize=14,
+        fontweight="bold",
+    )
+    fig.text(
+        0.032,
+        0.936,
+        (
+            "Kp = 1, Ki = 5 | Ts = 0.01 s, delay = 0 | r = 120 rad/s | ±12 V, anti-windup = on | "
+            "8 s, no load | no retuning. True speed is noise-free; sensor effects enter only "
+            "the controller measurement."
+        ),
+        fontsize=8.4,
+        color="#4b5563",
+    )
+    fig.text(
+        0.032,
+        0.053,
+        (
+            f"Noise panels: mean ± 1 SD over {noise_reps} paired seeds "
+            f"({seed_first}–{seed_last}); quantization panels: one deterministic run per point. "
+            "Tail = last 10% (0.8 s)."
+        ),
+        fontsize=7.9,
+        color="#4b5563",
+    )
+    fig.text(
+        0.032,
+        0.031,
+        (
+            "Applied-voltage tail excludes the duplicated final sample; Δu RMS = sqrt(mean(diff(u_tail)^2)). "
+            "Quantization step Δω = 2π/(counts·Ts) rad/s."
+        ),
+        fontsize=7.9,
+        color="#4b5563",
+    )
+    fig.text(
+        0.032,
+        0.010,
+        (
+            "Coarse-grid speed p-p can be dominated by a few late samples; "
+            "read n_settled / settling success alongside mean settling time."
+        ),
+        fontsize=7.9,
+        color="#4b5563",
+    )
+    fig.savefig(path, dpi=160, facecolor="white", metadata={"Software": "dc-motor-control-lab"})
+    plt.close(fig)
+    return path
+
+
+def plot_noise_quantization_traces(
+    experiment: SensorExperimentResult,
+    path: str | Path,
+) -> Path:
+    """画 σ=1 rad/s 与 128 counts 的尾窗轨迹，直观看到 D 放大的测量抖动。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not experiment.cases:
+        raise ValueError("experiment.cases 不能为空")
+    noise_level, counts = _sensor_trace_selection(experiment)
+    controllers = _sensor_controller_order(experiment)
+    noise_cases = {
+        controller: case
+        for controller in controllers
+        if (case := _sensor_case_by(
+            experiment, family="noise", controller=controller, noise_std=noise_level
+        ))
+        is not None
+    }
+    quant_cases = {
+        controller: case
+        for controller in controllers
+        if (case := _sensor_case_by(
+            experiment, family="quantization", controller=controller, encoder_counts=counts
+        ))
+        is not None
+    }
+    if not noise_cases or not quant_cases:
+        raise ValueError("缺少用于轨迹图的噪声或量化案例")
+
+    fig, axes = plt.subplots(2, 2, figsize=(12.4, 7.7))
+    fig.patch.set_facecolor("white")
+    fig.subplots_adjust(
+        left=0.072, right=0.975, top=0.845, bottom=0.155, hspace=0.44, wspace=0.20
+    )
+    for ax in axes.flat:
+        ax.set_facecolor("white")
+        ax.grid(True, color="#d1d5db", linewidth=0.6, alpha=0.7)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+
+    rows = [
+        (
+            "noise",
+            noise_cases,
+            min(0.2, float(next(iter(noise_cases.values())).trace.t[-1])),
+            f"Noise σ = {noise_level:g} rad/s — last 0.2 s (seed {next(iter(noise_cases.values())).trace_seed})",
+        ),
+        (
+            "quantization",
+            quant_cases,
+            min(0.8, float(next(iter(quant_cases.values())).trace.t[-1])),
+            f"Encoder {counts} counts/rev (Δω = "
+            f"{sensor_quantization_step(counts, next(iter(quant_cases.values())).trace.dt):.3f} rad/s) — last 0.8 s",
+        ),
+    ]
+    for row_index, (family, by_controller, window, row_title) in enumerate(rows):
+        ax_speed = axes[row_index, 0]
+        ax_voltage = axes[row_index, 1]
+        some = next(iter(by_controller.values()))
+        t_end = float(some.trace.t[-1])
+        start = max(0.0, t_end - window)
+        for index, controller in enumerate(controllers):
+            case = by_controller.get(controller)
+            if case is None:
+                continue
+            trace = case.trace
+            mask = trace.t >= start - 1e-12
+            color = _sensor_color(controller, index)
+            label = f"{controller} (Kd={case.kd:g})"
+            ax_speed.plot(
+                trace.t[mask],
+                trace.speed[mask],
+                color=color,
+                linewidth=1.6,
+                marker="." if family == "noise" else None,
+                markersize=3.0 if family == "noise" else None,
+                label=label,
+            )
+            ax_voltage.step(
+                trace.t[mask],
+                trace.voltage[mask],
+                where="post",
+                color=color,
+                linewidth=1.35,
+                label=label,
+            )
+        ax_speed.axhline(
+            some.trace.setpoint,
+            color="#374151",
+            linestyle="--",
+            linewidth=1.0,
+            zorder=1,
+        )
+        ax_voltage.axhline(0.0, color="#9ca3af", linewidth=0.8, zorder=1)
+        ax_speed.set_xlim(start, t_end)
+        ax_voltage.set_xlim(start, t_end)
+        ax_speed.margins(y=0.10)
+        ax_voltage.margins(y=0.10)
+        for ax in (ax_speed, ax_voltage):
+            low, high = ax.get_ylim()
+            ax.set_ylim(low, high + 0.27 * (high - low))
+        ax_speed.set_ylabel("True speed ω (rad/s)", fontsize=9.0)
+        ax_voltage.set_ylabel("Applied voltage u (V)", fontsize=9.0)
+        ax_speed.set_xlabel("Time (s)", fontsize=8.8)
+        ax_voltage.set_xlabel("Time (s)", fontsize=8.8)
+        ax_speed.set_title(
+            f"{row_title}\ntrue speed",
+            loc="left",
+            fontsize=10.8,
+            fontweight="bold",
+            pad=7,
+        )
+        ax_voltage.set_title(
+            f"{row_title}\napplied voltage",
+            loc="left",
+            fontsize=10.8,
+            fontweight="bold",
+            pad=7,
+        )
+        ax_speed.legend(
+            loc="upper left",
+            frameon=True,
+            facecolor="white",
+            edgecolor="#e5e7eb",
+            framealpha=0.94,
+            fontsize=7.8,
+        )
+        ax_voltage.legend(
+            loc="upper left",
+            frameon=True,
+            facecolor="white",
+            edgecolor="#e5e7eb",
+            framealpha=0.94,
+            fontsize=7.8,
+        )
+
+    fig.suptitle(
+        "What derivative action does to noisy measurements: tail traces",
+        x=0.032,
+        y=0.982,
+        ha="left",
+        fontsize=14,
+        fontweight="bold",
+    )
+    fig.text(
+        0.032,
+        0.948,
+        (
+            "Kp = 1, Ki = 5, Kd = 0.002 only in PID | Ts = 0.01 s | r = 120 rad/s | "
+            "±12 V, anti-windup = on | 8 s, no load."
+        ),
+        fontsize=8.2,
+        color="#4b5563",
+    )
+    fig.text(
+        0.032,
+        0.917,
+        (
+            "Noise/quantization enters only the controller measurement; "
+            "the plotted speed is the true, noise-free plant speed."
+        ),
+        fontsize=8.2,
+        color="#4b5563",
+    )
+    fig.text(
+        0.032,
+        0.040,
+        (
+            "Top: last 0.2 s under Gaussian measurement noise σ = 1 rad/s (first seed 20261229; "
+            "summary averages 30 paired seeds). Bottom: last 0.8 s at 128 counts/rev."
+        ),
+        fontsize=7.7,
+        color="#4b5563",
+    )
+    fig.text(
+        0.032,
+        0.014,
+        (
+            "Applied voltage is limited to ±12 V and held over each 0.01 s interval. "
+            "D amplifies sample-to-sample measurement changes into extra voltage steps; "
+            "coarse quantization can also delay/fragment settling (see metrics CSV)."
         ),
         fontsize=7.7,
         color="#4b5563",
