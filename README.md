@@ -2,7 +2,7 @@
 
 用 Python 把自动控制原理中的建模、PID 和时域指标，做成一个可运行、可复现、能讲清楚的实验项目。
 
-> 项目状态：学习进行中（2026-12-29）。第 1 周里程碑 [`v0.1.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.1.0) 已发布；当前代码版本 `0.2.0`（W2/W3）：离散 PID 闭环、自动时域指标和 P/PI/PID 对比已实现并通过测试，发布记录见 [Releases](https://github.com/htr206/dc-motor-control-lab/releases)。**已完成**：环境与骨架、一阶电机模型、精确 ZOH 离散、开环阶跃图与 CSV、离散 PID 与闭环仿真、限幅/anti-windup 核心、自动时域指标、P/PI/PID 对比图与表、113 项 pytest 测试。**尚未完成**：限幅/anti-windup 正式对照图、负载扰动实验、采样/参数摄动实验、GitHub Actions、`docs/report.md` 和 `v1.0.0` Release。下面未勾选的“计划做”条目都还没有实现。
+> 项目状态：学习进行中（2026-12-29）。第 1 周里程碑 [`v0.1.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.1.0) 已发布；W2/W3 里程碑 [`v0.2.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.2.0) 已发布：离散 PID 闭环、自动时域指标和 P/PI/PID 对比已实现并通过测试。**已完成**：环境与骨架、一阶电机模型、精确 ZOH 离散、开环阶跃图与 CSV、离散 PID 与闭环仿真、限幅/anti-windup 核心、自动时域指标、P/PI/PID 对比图与表、113 项 pytest 测试。**尚未完成**：限幅/anti-windup 正式对照图、负载扰动实验、采样/参数摄动实验、GitHub Actions、`docs/report.md` 和 `v1.0.0` Release。下面未勾选的“计划做”条目都还没有实现。
 
 ## 问题定义
 
