@@ -9,8 +9,10 @@
   （默认 10–90%）；用相邻采样点线性插值，减小采样间隔带来的量化。
 - **超调量**：``max(0, (max(y) - target) / target) × 100%``。
 - **调节时间（2% 误差带）**：从给定/扰动发生时刻起，响应最后一次离开
-  ``target ± 0.02·target`` 的边界后，重新进入并保持在该带内所需的时间；
-  如果到仿真结束仍未进入误差带，返回 ``None``。
+  ``target ± 0.02·target`` 的边界后，重新进入并保持在该带内所需的时间。
+  为避免把持续振荡末尾恰好落入带内的单个样本误报为“已调节”，要求最后
+  一个带外样本之后至少有 ``min_inside_samples``（默认 2）个连续带内样本；
+  带内样本不足或到仿真结束仍在带外时返回 ``None``。
 - **稳态误差**：用末尾 ``tail_fraction``（默认最后 10%）的样本均值估计
   稳态转速，``|target - mean(y_tail)|``，单位 rad/s，并同时给出相对值。
 - **扰动恢复时间**：从负载扰动时刻起，用同一个 2% 误差带计算的调节时间。
@@ -170,15 +172,26 @@ def settling_time(
     *,
     band: float = DEFAULT_BAND,
     t_start: float | None = None,
+    min_inside_samples: int = 2,
 ) -> float | None:
     """从 t_start 起，响应最后一次离开并重新进入误差带后的时间（秒）。
 
-    若从 t_start 起响应就一直在误差带内，返回 0.0；若到序列结束仍在带外，
-    返回 None。边界由线性插值估计。
+    若从 t_start 起响应就一直在误差带内，返回 0.0。只有当最后一个带外
+    样本之后至少有 ``min_inside_samples``（默认 2）个连续带内样本时，才
+    认为响应重新进入并保持在带内；若到序列结束仍在带外，或只剩一个
+    孤立带内样本，返回 None。边界由线性插值估计。
     """
     t_arr, y_arr = _as_series(t, y)
     target = _positive_target(target)
     band = _validate_band(band)
+    if isinstance(min_inside_samples, bool) or not isinstance(min_inside_samples, int):
+        raise ValueError(
+            f"min_inside_samples 必须是正整数，收到 {min_inside_samples!r}"
+        )
+    if min_inside_samples < 1:
+        raise ValueError(
+            f"min_inside_samples 必须是正整数，收到 {min_inside_samples!r}"
+        )
     start = float(t_arr[0]) if t_start is None else float(t_start)
     if not math.isfinite(start):
         raise ValueError(f"t_start 必须是有限数，收到 {t_start!r}")
@@ -196,7 +209,9 @@ def settling_time(
     if outside.size == 0:
         return 0.0
     last = int(outside[-1])
-    if last >= tt.size - 1:
+    # 持续振荡的响应可能恰好在最后一个样本落入带内；这不足以证明
+    # “重新进入并保持”。至少要求跨过一个采样区间的连续带内样本。
+    if tt.size - 1 - last < min_inside_samples:
         return None
 
     error_before = abs(float(yy[last]) - target)

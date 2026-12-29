@@ -81,10 +81,27 @@ def test_settling_time_uses_interpolation_at_band_boundary():
     assert settling_time(t, y, 100.0) == pytest.approx(3.6)
 
 
+def test_settling_time_rejects_a_single_in_band_sample_at_the_end():
+    t = np.arange(5.0)
+    y = np.array([0.0, 80.0, 97.0, 105.0, 100.0])
+    # t=4 是唯一的带内样本：持续振荡也可能恰好这样结束，不能算“已调节”。
+    assert settling_time(t, y, 100.0) is None
+    # 显式退回旧的单样本口径时仍可得到插值结果（仅用于兼容对照）。
+    assert settling_time(t, y, 100.0, min_inside_samples=1) == pytest.approx(3.6)
+
+
+def test_settling_time_rejects_oscillation_that_only_ends_inside_band():
+    t = np.arange(8.0)
+    y = np.array([0.0, 120.0, 90.0, 110.0, 90.0, 110.0, 90.0, 100.0])
+    # 最后两个样本是 90（带外）和 100（带内）：振荡仍在继续，只是截断点运气好。
+    assert settling_time(t, y, 100.0) is None
+
+
 def test_settling_time_can_start_after_disturbance():
-    t = np.arange(7.0)
-    y = np.array([0.0, 0.0, 0.0, 0.0, 90.0, 95.0, 100.0])
-    # 从 t=4 开始：90 -> 95 -> 100；穿过 98 的时刻 5.6 s，即 1.6 s 后。
+    t = np.arange(8.0)
+    y = np.array([0.0, 0.0, 0.0, 0.0, 90.0, 95.0, 100.0, 100.0])
+    # 从 t=4 开始：90 -> 95 -> 100 -> 100；穿过 98 的时刻 5.6 s，即 1.6 s 后。
+    # 末两个样本都在带内，满足“重新进入并保持”的最小连续性要求。
     assert settling_time(t, y, 100.0, t_start=4.0) == pytest.approx(1.6)
 
 
@@ -137,6 +154,12 @@ def test_invalid_series_is_rejected():
 def test_invalid_metric_options_are_rejected():
     with pytest.raises(ValueError):
         settling_time([0.0, 1.0], [0.0, 1.0], 1.0, band=0.0)
+    with pytest.raises(ValueError):
+        settling_time([0.0, 1.0, 2.0], [100.0, 100.0, 100.0], 100.0, min_inside_samples=0)
+    with pytest.raises(ValueError):
+        settling_time([0.0, 1.0, 2.0], [100.0, 100.0, 100.0], 100.0, min_inside_samples=True)
+    with pytest.raises(ValueError):
+        settling_time([0.0, 1.0, 2.0], [100.0, 100.0, 100.0], 100.0, min_inside_samples=1.5)
     with pytest.raises(ValueError):
         steady_state_error([1.0], 1.0, tail_fraction=0.0)
     with pytest.raises(ValueError):
