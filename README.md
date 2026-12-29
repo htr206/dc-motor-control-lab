@@ -2,7 +2,7 @@
 
 用 Python 把自动控制原理中的建模、PID 和时域指标，做成一个可运行、可复现、能讲清楚的实验项目。
 
-> 项目状态：学习进行中（2026-12-29）。第 1 周里程碑 [`v0.1.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.1.0) 已发布；W2/W3 里程碑 [`v0.2.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.2.0) 已发布：离散 PID 闭环、自动时域指标和 P/PI/PID 对比已实现并通过测试；W4 里程碑 [`v0.4.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.4.0) 已发布：电压限幅/anti-windup 对照、负载扰动恢复与 123 项本地测试已就绪。**已完成**：环境与骨架、一阶电机模型、精确 ZOH 离散、开环阶跃图与 CSV、离散 PID 与闭环仿真、自动时域指标、P/PI/PID 对比图与表、限幅/anti-windup 正式对照图与表、负载扰动恢复实验、123 项 pytest 测试。**尚未完成**：采样/参数摄动实验、GitHub Actions、`docs/report.md` 和 `v1.0.0` Release。下面未勾选的“计划做”条目都还没有实现。
+> 项目状态：学习进行中（2026-12-29）。第 1 周里程碑 [`v0.1.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.1.0) 已发布；W2/W3 里程碑 [`v0.2.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.2.0) 已发布：离散 PID 闭环、自动时域指标和 P/PI/PID 对比已实现并通过测试；W4 里程碑 [`v0.4.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.4.0) 已发布：电压限幅/anti-windup 对照、负载扰动恢复与 123 项本地测试已就绪；W5 里程碑 [`v0.5.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.5.0) 已发布：采样周期与一拍测量延迟对照、尾窗峰峰值诊断、调节时间双样本口径（Issue #9）与 154 项本地测试。**已完成**：环境与骨架、一阶电机模型、精确 ZOH 离散、开环阶跃图与 CSV、离散 PID 与闭环仿真、自动时域指标、P/PI/PID 对比图与表、限幅/anti-windup 正式对照图与表、负载扰动恢复实验、采样周期/一拍延迟实验、调节时间指标修复与 154 项本地 pytest 测试。**尚未完成**：K/τ 参数摄动（W6）、测量噪声/编码器量化、GitHub Actions（`workflow` scope 未获授权，远端 CI 未配置/验证）、`docs/report.md` 和 `v1.0.0` Release。下面未勾选的“计划做”条目都还没有实现。
 
 ## 问题定义
 
@@ -93,6 +93,33 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 - **D 的收益有限，不写成全面胜出**：同一 Kp、Ki 下加 `Kd = 0.002`，最大跌落只少 0.122 rad/s（约 3.4%），恢复时间反而慢 3.4 ms（0.108 → 0.112 s）。PI 与 PID 曲线几乎重合。
 - 0.4 N·m 的稳态所需电压为 `(120 + 80)/20 = 10 V`，留有 2 V 限幅裕量；它是教学用扰动幅值，不是稳定性边界。完整推导、0.6 N·m 的探索性观察与局限见 [docs/engineering.md](docs/engineering.md)；数据见 `results/load_disturbance_metrics.csv`、`results/load_disturbance_traces.csv`，命令为 `python -m dc_motor_lab load-disturbance`。
 
+### 已完成：采样周期与一拍测量延迟（W5）
+
+条件：`r = 120 rad/s`、`Kp = 1`、`Ki = 5`、`Kd = 0.002`、`±12 V`、anti-windup 开启、空载、`ω[0] = 0`，每个案例仿真 **8 s**。固定同一组增益，`Ts` 取 `0.01 / 0.02 / 0.025 / 0.05 / 0.1 s`，每个 Ts 比较 **0 拍与 1 拍测量延迟**（一拍的实际延迟就是 `Ts`，不是固定 10 ms）。**没有对每个 Ts 重新整定**；`Ts` 变化同时改变 ZOH、离散积分与微分，因此这是固定整定下数字实现的影响，不是最优设计比较。
+
+![采样周期与一拍测量延迟对照](results/sampling_delay.png)
+
+| Ts (s) | 延迟 (拍) | 实际延迟 (ms) | 调节时间 (s) | 超调 (%) | 稳态误差 (rad/s) | 尾窗峰峰值 (rad/s) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0.01 | 0 | 0 | 0.310 | 0.00 | 0.000 | 0.0 |
+| 0.02 | 0 | 0 | 0.381 | 0.48 | 0.011 | 0.9 |
+| 0.025 | 0 | 0 | n/a | 0.84 | 6.480 | 14.0 |
+| 0.05 | 0 | 0 | n/a | 9.18 | 19.424 | 69.2 |
+| 0.1 | 0 | 0 | n/a | 15.21 | 40.000 | 124.7 |
+| 0.01 | 1 | 10 | 0.331 | 0.00 | 0.000 | 0.0 |
+| 0.02 | 1 | 20 | n/a | 4.75 | 9.821 | 31.4 |
+| 0.025 | 1 | 25 | n/a | 10.32 | 11.800 | 51.7 |
+| 0.05 | 1 | 50 | n/a | 26.37 | 29.948 | 131.1 |
+| 0.1 | 1 | 100 | n/a | 50.06 | 37.511 | 223.3 |
+
+`n/a` = 在 8 s 记录结束前没有进入并保持在 ±2% 带；`尾窗峰峰值` = 完整记录最后 10%（0.8 s）的 max−min。完整指标（含峰值/最低转速、饱和时长）见 [`results/sampling_delay_metrics.csv`](results/sampling_delay_metrics.csv)，逐拍轨迹（10 列，含每次控制实际读取的 `measurement_rad_s`）见 [`results/sampling_delay_traces.csv`](results/sampling_delay_traces.csv)。
+
+- **一拍延迟不必然失稳，要看实际延迟时间**：`Ts=0.01 s` 加一拍（10 ms）后仍然无超调，调节时间 0.310 → 0.331 s（约 +6.6%），尾窗峰峰值 0；但 `Ts=0.02 s` 无延迟还能 0.381 s 稳定（超调 0.48%、尾窗 0.9 rad/s），一拍 **20 ms** 延迟就持续振荡：尾窗 92.78–124.19 rad/s（峰峰值 31.4，约为给定的 26%）、稳态误差 9.82 rad/s（8.18%），8 s 内无法稳定。
+- **“一拍”和 Ts 必须一起报告**：同样一拍，10 ms 可稳、20 ms（`Ts=0.02`）不行；无延迟时 `Ts=0.025 s` 已不收敛，而 0.02 s 可以。本网格没有在同一 Ts 下扫描多拍延迟，不能据此给出普适的“20 ms 临界延迟”或“Ts 必须小于 0.02 s”；结论只适用于这组增益、对象、±12 V/AW 与 8 s 条件。
+- **仅看超调会漏判**：`Ts=0.025 s, d=0` 的超调只有 0.84%（<1%），但尾窗峰峰值 14.0 rad/s、稳态误差 6.48 rad/s，调节时间 `n/a`。仅看均值型稳态误差也会误判：`Ts=0.1 s` 一拍延迟的稳态误差 37.51 小于无延迟的 40.00，但尾窗峰峰值从 124.7 增大到 223.3（尾窗约 −57.8 到 165.5 rad/s）。因此要同时看调节时间、尾窗峰峰值与稳态误差。
+- **调节时间口径修复（Issue #9）**：旧 `settling_time` 只要求末尾最后一个样本在带内，会把持续振荡末端的单个带内样本误报为调节时间（`Ts=0.02 s, d=1` 误报 7.992 s；`Ts=0.05 s, d=1` 误报 7.998 s）。v0.5.0 起要求最后一个带外样本之后至少有 2 个连续带内样本，否则为 `n/a`；`min_inside_samples=1` 仅保留作旧口径复现。W4 的正式结果重新生成后逐字节不变。
+- 完整条件、机制解释、指标口径、图读法与局限见 [docs/digital.md](docs/digital.md)；数据/图由 `python -m dc_motor_lab sampling-delay` 重新生成。GitHub Actions 仍未配置/验证（当前 `gh` token 缺 `workflow` scope）；W6 的参数摄动尚未做。
+
 ## 范围与非目标
 
 ### v1.0 计划做
@@ -102,8 +129,9 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 - [x] 电压限幅，以及开启 / 关闭抗积分饱和（anti-windup）的对比。
 - [x] 负载转矩扰动实验与恢复性能评价。
 - [x] 自动计算上升时间、超调量、调节时间、稳态误差、扰动恢复时间，并用测试验证算法。
-- [ ] 至少 5 组可复现图或表：开环阶跃、P/PI/PID 对比、限幅与 anti-windup 前后、负载扰动（已有 4 组），再加采样周期或参数摄动（二选一）这一组。
-- [ ] `pytest` 自动化测试（本地 123 项通过）和 GitHub Actions CI（当前 `gh` token 缺 `workflow` scope，尚未配置/验证远端 CI）。
+- [x] 至少 5 组可复现图或表：开环阶跃、P/PI/PID 对比、限幅与 anti-windup 前后、负载扰动、采样周期与一拍测量延迟（W5，已有 5 组；K/τ 参数摄动留待 W6）。
+- [x] `pytest` 自动化测试：本地 154 项全部通过（W5 后；其中 29 项为 W5 新增）。
+- [ ] GitHub Actions CI：当前 `gh` token 缺 `workflow` scope，远端 CI 尚未配置/验证，不能声称 CI 绿灯。
 - [ ] README、`docs/report.md`、`v1.0.0` Release 与可复现说明。
 
 ### 明确不做（v1.0 之前）
@@ -139,13 +167,15 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 - 离散 PID 控制器（位置式、微分作用在测量值、对称输出限幅、条件积分 anti-windup）、精确 ZOH 闭环仿真和自动时域指标（`control.py`、`closed_loop.py`、`metrics.py`）。
 - 闭环命令 `python -m dc_motor_lab closed-loop` 和 P/PI/PID 对比命令 `python -m dc_motor_lab compare-controllers`，以及 `results/closed_loop_step.png/.csv`、`results/controller_step_comparison.png`、`results/controller_step_metrics.csv`。
 - 限幅/anti-windup 对照命令 `python -m dc_motor_lab anti-windup` 与负载扰动命令 `python -m dc_motor_lab load-disturbance`，以及 `results/saturation_antiwindup.png/.csv`、`results/load_disturbance.png`、`results/load_disturbance_metrics.csv`、`results/load_disturbance_traces.csv`。
+- W5 采样周期/测量延迟命令 `python -m dc_motor_lab sampling-delay`，以及 `results/sampling_delay.png`、`results/sampling_delay_metrics.csv`、`results/sampling_delay_traces.csv`；`measurement_delay_steps` 支持与尾窗峰峰值诊断。
 - 模型推导、假设与参数来源：[docs/model.md](docs/model.md)。
 - 控制实现、指标定义、整定依据与 P/PI/PID 结果讨论：[docs/controller.md](docs/controller.md)。
 - 工程约束实验（限幅/AW 对照、负载扰动恢复）、机制解释、复现与局限：[docs/engineering.md](docs/engineering.md)。
-- 123 项 pytest 测试，覆盖模型、开环/闭环实验、控制器、指标、CSV、W4 限幅/负载实验和命令行；本地全部通过。
-- 第 1 周的建模 Issue `#1`、范围文档 Issue `#2`，W2/W3 的闭环 Issue `#4`，以及 W4 的限幅/负载 Issue `#6`。
+- 数字实现实验（采样周期与一拍测量延迟）、尾窗峰峰值、调节时间口径修订、指标/轨迹 CSV 与机制解释：[docs/digital.md](docs/digital.md)。
+- 154 项 pytest 测试，覆盖模型、开环/闭环实验、控制器、指标、CSV、W4 限幅/负载实验、W5 采样/延迟与 CLI；本地全部通过。
+- 第 1 周的建模 Issue `#1`、范围文档 Issue `#2`，W2/W3 的闭环 Issue `#4`，W4 的限幅/负载 Issue `#6`，以及 W5 的采样/延迟 Issue `#8` 与指标修复 Issue `#9`。
 
-**还没有**：采样/参数摄动实验、GitHub Actions、`docs/report.md` 和 `v1.0.0` Release。上面“计划做”中未勾选的条目都还没有完成。
+**还没有**：K/τ 参数摄动实验（W6）、测量噪声/编码器量化、GitHub Actions、`docs/report.md` 和 `v1.0.0` Release。上面“计划做”中未勾选的条目都还没有完成。
 
 ## 技术栈
 
@@ -189,6 +219,14 @@ Python 3.13 · NumPy · Matplotlib · pytest · Git / GitHub
 .\.venv\Scripts\python.exe -m dc_motor_lab load-disturbance
 ```
 
+重跑 W5 采样周期/测量延迟实验（`results/sampling_delay.png`、`sampling_delay_metrics.csv` 与 `sampling_delay_traces.csv`）：
+
+```powershell
+.\.venv\Scripts\python.exe -m dc_motor_lab sampling-delay
+```
+
+`sampling-delay` 支持 `--periods`、`--delay-steps`、`--duration`、`--kp`、`--ki`、`--kd`、`--setpoint`、`--output-dir`；`--duration` 必须是所有 `--periods` 的整数倍，否则退出码 2 并说明哪个 Ts 不满足。完整选项与限制见 [docs/digital.md](docs/digital.md)。
+
 运行全部测试：
 
 ```powershell
@@ -198,7 +236,7 @@ Python 3.13 · NumPy · Matplotlib · pytest · Git / GitHub
 版本输出应为：
 
 ```text
-dc-motor-control-lab 0.4.0
+dc-motor-control-lab 0.5.0
 ```
 
 ## 说明
@@ -207,4 +245,5 @@ dc-motor-control-lab 0.4.0
 - 电机参数明确标为教学用标称参数，不冒充实测数据；来源和假设见 [docs/model.md](docs/model.md)。
 - 离散 PID、指标定义、整定依据与局限见 [docs/controller.md](docs/controller.md)。
 - 限幅/anti-windup 与负载扰动实验的条件、机制解释与局限见 [docs/engineering.md](docs/engineering.md)。
+- 采样周期/一拍测量延迟、尾窗峰峰值与调节时间口径修订见 [docs/digital.md](docs/digital.md)。
 - 后续实验结果会由仓库中的脚本生成，不手工编造数值。
