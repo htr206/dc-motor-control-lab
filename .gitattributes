@@ -1,0 +1,5 @@
+# Keep text canonical in Git (LF) while checking out result CSVs with CRLF,
+# because Python's csv writer emits CRLF and results/SHA256SUMS.txt hashes those bytes.
+* text=auto eol=lf
+*.csv text eol=crlf
+*.png binary

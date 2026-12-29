@@ -6,7 +6,7 @@
 >
 > **已完成 W1–W7**：一阶模型与精确 ZOH 离散、开环阶跃、离散 PID 与 P/PI/PID 对比、自动时域指标、电压限幅/anti-windup 对照、负载扰动、采样周期/一拍延迟、K/τ 参数摄动（W6）、测量噪声/编码器量化与 D 噪声敏感性（W7，24 个 case）。**269 项本地 pytest 测试通过**；一条 `reproduce` 命令可重新生成全部 **23 个结果文件**并写出 `SHA256SUMS.txt`，`reproduce --verify` 先核对现有结果、再在临时目录重跑比对。历史里程碑 [`v0.1.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.1.0)、[`v0.2.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.2.0)、[`v0.4.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.4.0)、[`v0.5.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.5.0)、[`v0.9.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.9.0) 均已发布。
 >
-> **尚未完成（W8）**：干净 clone/新环境验收、GitHub Actions CI（`workflow` scope 未获授权，Issue #8 保持打开，**CI 尚未运行**）、正式 `v1.0.0`、3 分钟讲解与面试追问准备。本仓库不声称 CI 通过，也没有把候选版写成正式 v1.0.0。
+> **W8 收尾中（2026-12-29）**：已在全新目录/全新 venv 完成 Windows + Python 3.13 的干净 clone 验收（`269 passed`、`reproduce --verify` PASSED），并修复了跨平台 CSV 行尾问题（见 [docs/acceptance.md](docs/acceptance.md)）；3 分钟讲解稿与 10 个追问已准备（[docs/talk-3min.md](docs/talk-3min.md)，待本人不看稿复述）。GitHub Actions CI 仍因缺 `workflow` scope 未运行（Issue #8 打开）；正式 `v1.0.0` 尚未发布，最新 Release 仍是预发布 `v1.0.0-rc.1`。本仓库不声称 CI 通过。
 
 ## 3 分钟看懂这个项目
 
@@ -24,7 +24,7 @@
 4. **固定增益的鲁棒边界是 K 与 τ 的交互**：45 个 K/τ 点中 32 个判稳、13 个 `n/a`。`K = 8` 是 12 V 下转速只能到 96 rad/s 的**电压不可达**，尾窗很平稳却 SSE = 24 rad/s；高 K/小 τ（如 `K = 40, τ = 0.125`）则是多拍离散振荡。`K = 20, τ = 0.125` 的 2 拍交替若每 0.1 s 抽样会全部看起来“约 120”，说明必须看完整 0.01 s 记录。
 5. **测量不干净时，D 会放大高频抖动，调节时间也变得脆弱**：σ = 0.25–1 rad/s 时 PID 的尾窗转速 std 约比 PI 高 20%、Δu RMS 约高 53%。σ = 1 时两者都 30/30 判稳，但调节时间均值从约 0.34/0.31 s 跳到 5.621/7.009 s——这是“最后一次离开 ±2% 带”的指标被随机尖峰主导，**不是出现了新的慢模态**。128 counts 的 PID 调节时间 7.971 s、64 counts 两者 `n/a` 是单次确定性结果，不能当统计平均，也不能称为严格极限环。
 
-**局限（先看这里）**：全部是数值仿真，不是硬件实测；参数是教学用标称值；W4–W7 固定同一组增益，没有重新整定；记录 8 s（W4 部分 4/5 s）；W7 噪声只有 30 个固定种子、量化只有单次运行；没有 D 滤波/观测器。**CI 未运行、干净 clone 尚未验收、正式 v1.0.0 未发布（W8）**——详见 [docs/report.md](docs/report.md) 第 7、9 节。
+**局限（先看这里）**：全部是数值仿真，不是硬件实测；参数是教学用标称值；W4–W7 固定同一组增益，没有重新整定；记录 8 s（W4 部分 4/5 s）；W7 噪声只有 30 个固定种子、量化只有单次运行；没有 D 滤波/观测器。**CI 未运行、正式 v1.0.0 未发布；干净 clone 验收已完成（Windows + Python 3.13，见 [docs/acceptance.md](docs/acceptance.md)）**——详见 [docs/report.md](docs/report.md) 第 7、9 节。
 
 ## 问题定义
 
@@ -218,7 +218,7 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 
 ## 范围与非目标
 
-### v1.0 计划做（W7 候选版状态）
+### v1.0 计划做（W8 收尾中）
 
 - [x] 一阶直流电机模型：参数文档、精确 ZOH 离散、开环阶跃验证（终值、63.2% 时刻）与图/CSV。
 - [x] 离散 PID：P / PI / PID 对比；微分作用放在测量值上，避免给定突变时产生微分冲击。
@@ -230,8 +230,10 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 - [x] 一条命令复现与校验：`reproduce` 重跑 8 个实验、生成 23 个结果与 `results/SHA256SUMS.txt`；`reproduce --verify` 先核对现有结果、再在临时目录重跑比对，失败时不改写结果或清单。
 - [x] `pytest` 自动化测试：本地 **269 项**全部通过（W6 后 179 项；W7 新增 90 项：传感器/实验 69、复现/哈希 14、CLI/篡改 7）。
 - [x] 作品化文档与发布准备：README 摘要与 W7 结果、`docs/report.md`、`docs/sensor.md`、MIT `LICENSE`、Release Notes、`v1.0.0-rc.1` 预发布。
+- [x] 干净 clone/新环境验收（Windows + Python 3.13 全新目录/venv，269 passed、verify PASSED；发现并修复 CSV 行尾的跨平台校验问题；见 [docs/acceptance.md](docs/acceptance.md)）。
+- [x] 3 分钟讲解提纲与 10 个追问（[docs/talk-3min.md](docs/talk-3min.md)；本人不看稿复述/录音的复盘记录仍待完成）。
 - [ ] GitHub Actions CI：当前 `gh` token 缺 `workflow` scope，远端 CI 尚未配置/验证，不能声称 CI 绿灯。
-- [ ] 干净 clone/新环境验收、正式 `v1.0.0` Release、3 分钟讲解与面试追问准备（W8）。
+- [ ] 正式 `v1.0.0` Release：需等 CI 绿灯、最终验收与讲解复盘后发布。
 
 ### 明确不做（v1.0 之前）
 
@@ -256,7 +258,7 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 
 > 目标：在证据齐全后打 `v1.0.0` 标签并发布 Release。若某项实验没有达到理想效果，会如实报告并解释，而不是改图或挑数据。
 >
-> **W7 候选版状态（2026-12-29）**：第 2–5 项与第 7 项的 README/报告/候选版 Release Notes 已有证据；第 1 项干净 clone、第 6 项 CI、第 8 项讲解留到 W8。因此当前发布的是预发布 **`v1.0.0-rc.1`**，不是正式 `v1.0.0`。
+> **W8 收尾中（2026-12-29）**：第 1 项干净 clone/新环境验收已在 Windows + Python 3.13 完成（[docs/acceptance.md](docs/acceptance.md)）；第 2–5 项与第 7 项已有证据；第 6 项 CI 仍缺 `workflow` scope（Issue #8 打开），第 8 项讲解稿已准备但本人复述复盘未完成。因此当前发布的是预发布 **`v1.0.0-rc.1`**，不是正式 `v1.0.0`。
 
 ## 当前已经有的
 
@@ -279,10 +281,11 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 - 参数摄动实验（K/τ 固定增益鲁棒性）、2 拍振荡与抽样别名、D/AW 探索性诊断、45 行完整指标表与图读法：[docs/robustness.md](docs/robustness.md)。
 - 噪声/量化实验的条件、传感器模型、24 行完整指标表、调节时间脆弱性与方法学局限：[docs/sensor.md](docs/sensor.md)。
 - 完整作品报告（问题—模型—指标—W1–W7 结果—局限—复现—W8 计划）：[docs/report.md](docs/report.md)；许可：[LICENSE](LICENSE)（MIT）。
+- 干净 clone/新环境验收记录、发现的问题与修复：[docs/acceptance.md](docs/acceptance.md)；3 分钟讲解稿与 10 个追问：[docs/talk-3min.md](docs/talk-3min.md)。
 - 269 项 pytest 测试，覆盖模型、开环/闭环实验、控制器、指标、CSV、W4 限幅/负载实验、W5 采样/延迟、W6 参数摄动、W7 传感器模型/统计/量化实验、复现清单/哈希/CLI 与 `--verify` 篡改检测；本地全部通过。
 - 第 1 周的建模 Issue `#1`、范围文档 Issue `#2`，W2/W3 的闭环 Issue `#4`，W4 的限幅/负载 Issue `#6`，W5 的采样/延迟与 CI Issue `#8`、指标修复 Issue `#9`，W6 的参数摄动 Issue `#11`，以及 W7 的作品化 Issue `#13`。Issue `#13` 随 W7 PR 关闭；Issue `#8` 仍打开（CI 待授权）；`#11` 随 W6 完成关闭。
 
-**还没有**：GitHub Actions CI（仍被 `workflow` scope 阻塞，Issue `#8`；**未运行，不声称通过**）、在全新目录干净 clone/新环境安装运行的验收记录、正式 `v1.0.0` Release、3 分钟讲解与面试追问准备。这些是 W8 的收尾工作；上面“计划做”中未勾选的条目都还没有完成。
+**还没有**：GitHub Actions CI（仍被 `workflow` scope 阻塞，Issue `#8`；**未运行，不声称通过**）、正式 `v1.0.0` Release、本人不看稿复述后的讲解复盘记录。干净 clone/新环境验收已在 Windows + Python 3.13 完成，讲解稿已写；上面“计划做”中未勾选的条目都还没有完成。
 
 ## 技术栈
 
@@ -298,7 +301,13 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
-> 上述安装步骤是给陌生人的环境准备指引；**在全新目录干净 clone/新环境中的完整验收留到 W8**（当前记录来自已有 `.venv` 的开发环境）。
+如果默认 PyPI 源下载很慢，可用清华镜像安装（本次干净验收即如此绕过默认源卡住；镜像只影响下载通道，不改变依赖约束）：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -e ".[dev]"
+```
+
+> 上述安装步骤已在全新目录 + 全新 `.venv` 中实际走通（Windows、Python 3.13.11、`numpy 2.6.0`、`matplotlib 3.11.2`、`pytest 9.2.0`）；完整记录与已知边界见 [docs/acceptance.md](docs/acceptance.md)。
 
 查看版本（也是不带参数时的默认输出）：
 
@@ -411,5 +420,5 @@ dc-motor-control-lab 1.0.0rc1
 - K/τ 参数摄动、固定增益鲁棒性边界、2 拍振荡与抽样别名见 [docs/robustness.md](docs/robustness.md)。
 - 测量噪声/编码器量化、尾窗施加电压/相邻更新电压差定义、σ = 1 调节时间脆弱性与局限见 [docs/sensor.md](docs/sensor.md)。
 - 完整作品报告、各周结果综合、复现/校验语义与 W8 计划见 [docs/report.md](docs/report.md)；许可见 [LICENSE](LICENSE)（MIT）。
-- **CI 尚未运行**：当前 token 缺 `workflow` scope，Issue #8 保持打开；269 项是本地测试结果，不代表远端 CI 通过。**正式 v1.0.0 与干净 clone 验收留到 W8**；当前最新发布是预发布 `v1.0.0-rc.1`。
+- **CI 尚未运行**：当前 token 缺 `workflow` scope，Issue #8 保持打开；269 项是本地测试结果，不代表远端 CI 通过。干净 clone/新环境验收已在 Windows + Python 3.13 完成（[docs/acceptance.md](docs/acceptance.md)）；**正式 v1.0.0 与本人讲解复盘仍待完成**；当前最新发布是预发布 `v1.0.0-rc.1`。
 - 后续实验结果会由仓库中的脚本生成，不手工编造数值。
