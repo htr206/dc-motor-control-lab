@@ -21,7 +21,7 @@
 
 **一句话结论**：在这套标称对象与固定增益下，PID 的微分作用在无噪声时只带来约 7.6% 的调节时间收益，却会在测量带噪或编码器量化时放大尾窗转速抖动与执行器逐拍变化；PI 是更稳健的默认选择，但这只适用于本报告明确列出的条件。
 
-**仍未完成（W8）**：干净 clone 环境复现、GitHub Actions CI（token 缺 `workflow` scope，Issue #8 打开）、正式 `v1.0.0`、3 分钟讲解与面试追问准备。本报告不声称 CI 已通过，也不把候选版说成正式 v1.0.0。
+**W8 收尾中**：干净 clone/新环境验收已完成（Windows + Python 3.13，269 passed、verify PASSED；修复 CSV 跨平台行尾，见 [docs/acceptance.md](acceptance.md)）；3 分钟讲解稿与 10 个追问已准备（[docs/talk-3min.md](talk-3min.md)，待本人不看稿复述）。仍待完成：GitHub Actions CI（token 缺 `workflow` scope，Issue #8 打开）、正式 `v1.0.0`、本人讲解复盘。本报告不声称 CI 已通过，也不把候选版说成正式 v1.0.0。
 
 ## 1. 问题与范围
 
@@ -289,7 +289,7 @@ u[k]  = clip(P[k] + I[k] + D[k], -u_max, +u_max)
 | 数字实现 | W5 Ts/delay 网格；Issue #9 口径修复 | 延迟要报实际时间；单看超调/均值型 SSE 会漏判持续振荡；“n/a”不等于发散 | 存在普适的“20 ms 临界延迟”或“Ts 必须 < 0.02 s” |
 | 固定增益鲁棒性 | W6 45 点：32 稳/13 n/a；低 K 与高 K 失败机制不同 | K 与 τ 的边界是交互的；低 K 可能是可达性/电压问题；高 K 小 τ 可能离散振荡；需看逐拍轨迹 | “K 超过某值必然发散”；所有 n/a 都是同一种失败；2 拍振荡都是严格极限环 |
 | 传感器与 D | W7 24 case；σ = 0.25–1 的 PID 抖动倍率；σ = 1 调节时间现象 | 测量不干净时 D 放大高频抖动，收益不足；噪声下调节时间需与成功率、尾窗指标一起读 | PI 在所有对象/增益下都更优；5.6/7.0 s 是新慢模态；128/64 counts 是严格极限环或统计结论 |
-| 复现与工程化 | `reproduce`、`--verify`、269 项测试、旧 18 文件逐字节一致 | 结果可由一条命令重生成并用 SHA-256 检测篡改；测试能防止旧行为回归 | CI 已通过；干净 clone 已验收；正式 v1.0.0 已发布 |
+| 复现与工程化 | `reproduce`、`--verify`、269 项测试、旧 18 文件逐字节一致；Windows + Python 3.13 干净 clone 验收 | 结果可由一条命令重生成并用 SHA-256 检测篡改；测试能防止旧行为回归；全新 venv 中也能跑通 | CI 已通过；正式 v1.0.0 已发布；验收已覆盖 Linux/macOS 或所有平台 |
 
 ## 7. 方法学与局限
 
@@ -310,9 +310,9 @@ u[k]  = clip(P[k] + I[k] + D[k], -u_max, +u_max)
 ### 7.3 工程与流程
 
 - **CI 未运行**：当前 GitHub token 只有 `gist, read:org, repo`，缺 `workflow` scope；Issue #8 保持打开。所有测试均为**本地**运行结果（2026-12-29，269 项通过）；本报告、README 与 Release Notes 均不声称 CI 绿灯，也不添加 CI 徽章、不改 `.github/workflows`。
-- **干净 clone 尚未验收**：W7 在一个已有虚拟环境的目录中验证；按 README 从干净 clone/新环境安装运行是 W8 的验收项，当前不能声称已完成。
-- **版本状态**：`1.0.0rc1` / `v1.0.0-rc.1` 是**预发布候选版**；正式 `v1.0.0` 留待 W8 完成干净 clone、最终验收与讲解准备后再发布。
-- **可复现性的边界**：`reproduce` 在相同 Python/NumPy/Matplotlib 环境下固定默认参数、种子与算法；跨平台/跨库大版本的浮点末位与 PNG 字节可能变化，`--verify` 的严格哈希针对当前仓库记录与已安装环境；本次旧 18 文件逐字节一致是在本项目 `.venv` 环境下的验证。
+- **干净 clone 验收（Windows + Python 3.13）已完成**：在全新目录、全新 venv 中 `269 passed`（21.34 s）且 `reproduce --verify` PASSED；同时发现并修复了 CSV 行尾导致 LF checkout 下 13 个 CSV 校验失败的问题（`.gitattributes`，见 [docs/acceptance.md](acceptance.md)）。Linux/macOS 与 Python 3.11 尚未做本机全量验收，不能把 Windows 结果外推为所有平台已通过。
+- **版本状态**：`1.0.0rc1` / `v1.0.0-rc.1` 是**预发布候选版**；正式 `v1.0.0` 仍需 CI 绿灯、最终验收与本人讲解复盘后再发布。
+- **可复现性的边界**：`reproduce` 在相同 Python/NumPy/Matplotlib 环境下固定默认参数、种子与算法；跨平台/跨库大版本的浮点末位与 PNG 字节仍可能变化，`--verify` 的严格哈希针对当前仓库记录与已安装环境。行尾策略已用 `.gitattributes` 固定；Windows + Python 3.13 的干净验收通过，不能推广成所有平台逐字节一致。
 
 ## 8. 复现、校验与工程化
 
@@ -326,7 +326,13 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
-（这几条是 README 给出的从零安装指引；**干净目录/干净环境的完整验收留到 W8**，本报告不把安装指引当成已完成的验收证据。）
+如果默认 PyPI 源下载很慢，可改用镜像（本次干净验收即如此；镜像只影响下载通道）：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -e ".[dev]"
+```
+
+上述命令已在全新目录 + 全新 `.venv` 中走通：Windows、Python 3.13.11、`numpy 2.6.0`、`matplotlib 3.11.2`、`pytest 9.2.0`；`--version` 为 `1.0.0rc1`，`pytest -q` 为 `269 passed in 21.34s`，`reproduce --verify` 为 PASSED。完整记录、发现的问题（CSV 行尾、默认源慢、依赖漂移）与边界见 [docs/acceptance.md](acceptance.md)。
 
 ### 8.2 一条命令重跑全部结果
 
@@ -352,7 +358,7 @@ py -3.13 -m venv .venv
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
-# 2026-12-29 本地：269 passed
+# 2026-12-29 开发环境：269 passed（17.04 s）；全新目录 + 全新 venv：269 passed（21.34 s）
 .\.venv\Scripts\python.exe -m dc_motor_lab --version
 # dc-motor-control-lab 1.0.0rc1
 ```
@@ -374,12 +380,12 @@ py -3.13 -m venv .venv
 
 **W7 候选版已交付**：传感器实验、`reproduce`/`--verify`、23 个结果与清单、269 项本地测试、专题文档、本报告、README、LICENSE、v1.0.0-rc.1 预发布。
 
-**W8 再做**：
+**W8 状态（2026-12-29）**：
 
-1. **干净 clone 与干净环境验收**：在全新目录 clone、按 README 建 venv、安装、运行 `pytest -q`、`reproduce --verify`，记录真实输出与任何差异；如发现依赖/路径/编码问题，修复后再发正式版。
-2. **CI**：在获得 `workflow` scope 或由仓库管理员配置后，把已有本地测试接到 GitHub Actions，观察 `main` 上的运行记录；解决 Issue #8。**在它真正运行之前不声称通过。**
-3. **正式 `v1.0.0`**：冻结功能、在验收通过后发布正式 Release，整理 Release Notes，关闭 W8 收尾 Issue。
-4. **3 分钟讲解与 10 个追问**：准备“为什么一阶、Kp/积分/微分各有什么代价、积分饱和是什么、为什么有 n/a、为什么 2 拍振荡不能简单外推、为什么噪声下不报一个调节时间均值”等问题的回答与复盘记录。
+1. **干净 clone 与干净环境验收（已完成，Windows + Python 3.13）**：全新目录 + 全新 venv 中 `269 passed`、`reproduce --verify` PASSED；发现并修复 CSV 行尾的跨平台校验问题（`.gitattributes`，commit `b89d232`），并补了 pip 镜像备用命令；详见 [docs/acceptance.md](acceptance.md) 与 Issue #15。Linux/macOS 未做本机全量验收。
+2. **CI（仍待完成，Issue #8）**：当前 token 仍缺 `workflow` scope；授权后基于最新 `main` 重做 CI 分支，推送 `.github/workflows/ci.yml`，等 `main` 上的真实运行记录，再关闭 Issue #8。**在它真正运行之前不声称通过。** 已准备好的 workflow 草案见本地 CI 分支说明。
+3. **正式 `v1.0.0`（待 CI 与复盘）**：冻结功能；在 CI 绿灯、最终验收与讲解复盘后发布正式 Release，整理 Release Notes，关闭 W8 收尾 Issue（#15）。
+4. **3 分钟讲解与 10 个追问（提纲已完成，复盘待本人）**：口述稿、10 个追问与边界声明已写入 [docs/talk-3min.md](talk-3min.md)；仍需本人不看稿复述/录音并填写复盘记录，才能说“能讲清”。
 5. **可选的后续方向（不纳入 v1.0）**：D 低通/不完全微分、观测器、噪声/量化交叉与更多种子、真实电机实验、v1.1 计划。
 
 **不要提前做的事**：不把 `v1.0.0-rc.1` 写成正式 `v1.0.0`；不把本地测试写成 CI 已通过；不把 45 点网格外推为全局稳定性结论；不把仿真写成实测。
@@ -395,6 +401,8 @@ py -3.13 -m venv .venv
 | 采样周期、一拍延迟、尾窗诊断 | [docs/digital.md](digital.md) |
 | K/τ 参数摄动与鲁棒性 | [docs/robustness.md](robustness.md) |
 | 噪声、量化与 D 的噪声敏感性 | [docs/sensor.md](sensor.md) |
+| 干净 clone / 新环境验收记录 | [docs/acceptance.md](acceptance.md) |
+| 3 分钟讲解稿与 10 个追问 | [docs/talk-3min.md](talk-3min.md) |
 | 24 行完整指标表 | [results/noise_quantization_metrics.csv](../results/noise_quantization_metrics.csv) |
 | 372 行逐重复指标 | [results/noise_quantization_replicates.csv](../results/noise_quantization_replicates.csv) |
 | 19,224 行代表轨迹 | [results/noise_quantization_traces.csv](../results/noise_quantization_traces.csv) |
@@ -405,5 +413,6 @@ py -3.13 -m venv .venv
 | W7 候选版 Release | <https://github.com/htr206/dc-motor-control-lab/releases/tag/v1.0.0-rc.1> |
 | CI / `workflow` scope 跟踪 | <https://github.com/htr206/dc-motor-control-lab/issues/8> |
 | W7 交付 Issue | <https://github.com/htr206/dc-motor-control-lab/issues/13> |
+| W8 收尾 Issue | <https://github.com/htr206/dc-motor-control-lab/issues/15> |
 
 > 本报告的结论只在文中写明的模型、参数、增益、记录长度、种子与环境条件下成立。所有不理想结果（P 的 SSE、无 AW 的 27.64% 超调、W5 的多个 `n/a`、W6 的 13 个 `n/a`、W7 的 128/64 counts 和 σ = 2/4 成功率下降）均被保留并解释，没有删除或改图。
