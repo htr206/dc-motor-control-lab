@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import csv
 import re
+import shutil
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
 from dc_motor_lab import __version__
+from dc_motor_lab import cli as cli_module
 from dc_motor_lab.cli import main
+from dc_motor_lab.reproducibility import (
+    EXPECTED_RESULT_FILES,
+    MANIFEST_NAME,
+    read_manifest,
+    sha256_file,
+)
 
 
 def test_no_arguments_still_prints_version(capsys: pytest.CaptureFixture[str]) -> None:
@@ -372,6 +381,362 @@ def test_sampling_delay_command_supports_custom_grid_and_rejects_bad_grid(
         assert exc_info.value.code == 2
         assert needle in capsys.readouterr().err
         assert not bad_dir.exists()
+
+
+def test_noise_quantization_command_writes_canonical_grid(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_dir = tmp_path / "out"
+
+    assert main(["noise-quantization", "--output-dir", str(output_dir)]) == 0
+
+    metrics_path = output_dir / "noise_quantization_metrics.csv"
+    replicates_path = output_dir / "noise_quantization_replicates.csv"
+    traces_path = output_dir / "noise_quantization_traces.csv"
+    summary_path = output_dir / "noise_quantization.png"
+    traces_png_path = output_dir / "noise_quantization_traces.png"
+    for path in (metrics_path, replicates_path, traces_path, summary_path, traces_png_path):
+        assert path.is_file()
+    for path in (summary_path, traces_png_path):
+        assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+        assert path.stat().st_size > 10_000
+
+    with metrics_path.open(encoding="utf-8", newline="") as handle:
+        metric_rows = list(csv.DictReader(handle))
+    assert len(metric_rows) == 24
+    by_case = {row["case"]: row for row in metric_rows}
+    assert by_case["noise_pi_sigma_1"]["n_settled"] == "30"
+    assert by_case["noise_pi_sigma_1"]["tail_speed_std_rad_s_mean"] == "0.797521"
+    assert by_case["noise_pid_sigma_1"]["settling_time_s_mean"] == "7.009072"
+    assert by_case["noise_pi_sigma_2"]["n_settled"] == "24"
+    assert by_case["noise_pid_sigma_4"]["n_settled"] == "6"
+    assert by_case["quant_pid_counts_128"]["settling_time_s_mean"] == "7.970709"
+    assert by_case["quant_pi_counts_64"]["settling_time_s_mean"] == ""
+    assert by_case["quant_pi_counts_64"]["n_settled"] == "0"
+
+    with replicates_path.open(encoding="utf-8", newline="") as handle:
+        replicate_rows = list(csv.DictReader(handle))
+    assert len(replicate_rows) == 372
+    assert sum(row["case"] == "noise_pid_sigma_1" for row in replicate_rows) == 30
+    assert sum(row["case"] == "quant_pid_counts_128" for row in replicate_rows) == 1
+
+    with traces_path.open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        trace_header = list(reader.fieldnames or [])
+        trace_case_counts = Counter(row["case"] for row in reader)
+    assert "measurement_rad_s" in trace_header
+    assert len(trace_header) == 15
+    assert len(trace_case_counts) == 24
+    assert set(trace_case_counts.values()) == {801}
+    assert sum(trace_case_counts.values()) == 24 * 801
+
+    out = capsys.readouterr().out
+    assert (
+        "Noise / quantization: Kp=1, Ki=5, Kd(PI)=0, Kd(PID)=0.002, Ts=0.01 s, "
+        "r=120 rad/s, u_limit=±12 V, anti-windup=on, delay=0, duration=8 s, no load"
+    ) in out
+    assert (
+        "Noise: 6 sigma levels × 2 controllers × 30 paired seeds (20261229–20261258); "
+        "same seed stream for PI and PID at each σ."
+    ) in out
+    assert (
+        "Quantization: 6 encoder resolutions × 2 controllers × 1 deterministic run; "
+        "no added noise."
+    ) in out
+    assert re.search(
+        r"^noise_pi_sigma_1\s+30\s+30\s+3\.90\s+0\.798\s+2\.137\s+5\.621\s+1\.00\s+2\.12$",
+        out,
+        re.MULTILINE,
+    )
+    assert re.search(
+        r"^noise_pid_sigma_1\s+30\s+30\s+4\.57\s+0\.954\s+3\.263\s+7\.009\s+1\.00\s+2\.47$",
+        out,
+        re.MULTILINE,
+    )
+    assert re.search(
+        r"^quant_pid_counts_128\s+1\s+1\s+4\.74\s+1\.508\s+6\.480\s+7\.971\s+1\.00\s+1\.71$",
+        out,
+        re.MULTILINE,
+    )
+    assert re.search(
+        r"^quant_pi_counts_64\s+1\s+0\s+8\.01\s+2\.330\s+6\.702\s+n/a\s+0\.00\s+3\.78$",
+        out,
+        re.MULTILINE,
+    )
+    assert (
+        "Headline σ=1: tail speed std PI=0.798, PID=0.954 rad/s; "
+        "u-step RMS PI=2.137, PID=3.263 V; settled PI=30/30, PID=30/30"
+    ) in out
+    assert (
+        "Headline σ=2: tail speed std PI=1.591, PID=1.847 rad/s; "
+        "u-step RMS PI=4.245, PID=6.171 V; settled PI=24/30, PID=20/30"
+    ) in out
+    assert (
+        "Headline σ=4: tail speed std PI=2.938, PID=3.217 rad/s; "
+        "u-step RMS PI=7.426, PID=9.377 V; settled PI=10/30, PID=6/30"
+    ) in out
+    assert (
+        "Headline 128 counts/rev: settle PI=0.474 s, PID=7.971 s; "
+        "tail p-p PI=3.969, PID=4.737 rad/s; u-step RMS PI=4.736, PID=6.480 V"
+    ) in out
+    assert (
+        "Headline 64 counts/rev: settle PI=n/a s, PID=n/a s; "
+        "tail p-p PI=8.007, PID=9.547 rad/s; u-step RMS PI=6.702, PID=8.842 V"
+    ) in out
+    assert "Note: tail = last 10% of the 8 s record." in out
+    assert "Gains are not retuned." in out
+    for path in (metrics_path, replicates_path, traces_path, summary_path, traces_png_path):
+        assert f"Saved: {path}" in out
+
+
+def test_noise_quantization_command_supports_custom_grid_and_rejects_bad_inputs(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_dir = tmp_path / "custom"
+    assert (
+        main(
+            [
+                "noise-quantization",
+                "--noise-stds",
+                "0,1",
+                "--encoder-counts",
+                "1024",
+                "--replicates",
+                "2",
+                "--seed",
+                "7",
+                "--output-dir",
+                str(output_dir),
+            ]
+        )
+        == 0
+    )
+    with (output_dir / "noise_quantization_metrics.csv").open(
+        encoding="utf-8", newline=""
+    ) as handle:
+        rows = list(csv.DictReader(handle))
+    assert [row["case"] for row in rows] == [
+        "noise_pi_sigma_0",
+        "noise_pid_sigma_0",
+        "noise_pi_sigma_1",
+        "noise_pid_sigma_1",
+        "quant_pi_counts_1024",
+        "quant_pid_counts_1024",
+    ]
+    assert {row["n_replicates"] for row in rows if row["family"] == "noise"} == {"2"}
+    assert {
+        (row["seed_first"], row["seed_last"]) for row in rows if row["family"] == "noise"
+    } == {("7", "8")}
+    assert (output_dir / "noise_quantization.png").stat().st_size > 10_000
+    assert (output_dir / "noise_quantization_traces.png").stat().st_size > 10_000
+    with (output_dir / "noise_quantization_replicates.csv").open(
+        encoding="utf-8", newline=""
+    ) as handle:
+        replicate_rows = list(csv.DictReader(handle))
+    assert len(replicate_rows) == 8 + 2
+    with (output_dir / "noise_quantization_traces.csv").open(
+        encoding="utf-8", newline=""
+    ) as handle:
+        trace_rows = list(csv.DictReader(handle))
+    assert len(trace_rows) == 6 * 801
+    out = capsys.readouterr().out
+    assert "Noise: 2 sigma levels × 2 controllers × 2 paired seeds (7–8)" in out
+    assert "Headline σ=1:" in out
+    assert "Headline 128 counts/rev:" not in out
+    assert "Headline 64 counts/rev:" not in out
+
+    bad_cases = [
+        (["--noise-stds", ""], "noise-stds"),
+        (["--noise-stds", "0,abc"], "noise-stds"),
+        (["--noise-stds", "0,-1"], "noise_stds"),
+        (["--noise-stds", "0,nan"], "noise_stds"),
+        (["--noise-stds", "0,0"], "重复"),
+        (["--encoder-counts", "1024,abc"], "encoder-counts"),
+        (["--encoder-counts", "1024,1"], "encoder_counts"),
+        (["--encoder-counts", "1024,1024"], "重复"),
+        (["--replicates", "0"], "replicates"),
+        (["--replicates", "-1"], "replicates"),
+        (["--seed", "-1"], "seed_base"),
+    ]
+    for index, (flags, needle) in enumerate(bad_cases):
+        bad_dir = tmp_path / f"bad-{index}"
+        with pytest.raises(SystemExit) as exc_info:
+            main(["noise-quantization", *flags, "--output-dir", str(bad_dir)])
+        assert exc_info.value.code == 2
+        assert needle in capsys.readouterr().err
+        assert not bad_dir.exists()
+
+
+@pytest.fixture(scope="module")
+def reproduced_output(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    output_dir = tmp_path_factory.mktemp("reproduced") / "results"
+    assert main(["reproduce", "--output-dir", str(output_dir)]) == 0
+    return output_dir
+
+
+def test_reproduce_command_writes_manifest_and_verify_passes(
+    reproduced_output: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_dir = reproduced_output
+    files = sorted(path.name for path in output_dir.iterdir() if path.is_file())
+    assert files == sorted([*EXPECTED_RESULT_FILES, MANIFEST_NAME])
+    manifest_path = output_dir / MANIFEST_NAME
+    entries = read_manifest(manifest_path)
+    assert len(entries) == 23
+    assert set(entries) == set(EXPECTED_RESULT_FILES)
+    for name, digest in entries.items():
+        assert sha256_file(output_dir / name) == digest
+    manifest_bytes = manifest_path.read_bytes()
+    assert len(manifest_bytes.splitlines()) == 23
+    assert b"\r" not in manifest_bytes
+    assert manifest_bytes.endswith(b"\n")
+    capsys.readouterr()
+
+    assert main(["reproduce", "--verify", "--output-dir", str(output_dir)]) == 0
+    captured = capsys.readouterr()
+    assert (
+        "Checksum verification PASSED: all 23 result files "
+        f"match {manifest_path} both before and after a fresh rerun (SHA-256)."
+    ) in captured.out
+    assert "Re-running all experiments in a temporary directory" in captured.out
+    assert manifest_path.read_bytes() == manifest_bytes
+    assert sorted(path.name for path in output_dir.iterdir() if path.is_file()) == files
+
+
+def test_verify_detects_tampered_results_manifest_and_missing_or_extra_files(
+    reproduced_output: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    work = tmp_path / "tampered"
+    shutil.copytree(reproduced_output, work)
+    manifest_path = work / MANIFEST_NAME
+    original_manifest = manifest_path.read_bytes()
+
+    csv_path = work / "open_loop_step.csv"
+    original_csv = csv_path.read_bytes()
+    csv_path.write_bytes(original_csv + b"tamper")
+    assert main(["reproduce", "--verify", "--output-dir", str(work)]) == 1
+    captured = capsys.readouterr()
+    assert "Checksum verification FAILED" in captured.err
+    assert "changed: open_loop_step.csv" in captured.err
+    assert "Nothing was rerun, overwritten or added" in captured.err
+    assert csv_path.read_bytes() == original_csv + b"tamper"
+    assert manifest_path.read_bytes() == original_manifest
+    csv_path.write_bytes(original_csv)
+
+    lines = manifest_path.read_text(encoding="utf-8").splitlines()
+    digest, name = lines[0].split(None, 1)
+    replacement = ("0" if digest[0] != "0" else "1") + digest[1:]
+    lines[0] = f"{replacement}  {name}"
+    manifest_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    tampered_manifest = manifest_path.read_bytes()
+    assert main(["reproduce", "--verify", "--output-dir", str(work)]) == 1
+    captured = capsys.readouterr()
+    assert f"changed: {name}" in captured.err
+    assert "Nothing was rerun, overwritten or added" in captured.err
+    assert manifest_path.read_bytes() == tampered_manifest
+    assert csv_path.read_bytes() == original_csv
+
+    manifest_path.write_bytes(original_manifest)
+    missing_path = work / "closed_loop_step.png"
+    missing_bytes = missing_path.read_bytes()
+    missing_path.unlink()
+    assert main(["reproduce", "--verify", "--output-dir", str(work)]) == 1
+    captured = capsys.readouterr()
+    assert "missing: closed_loop_step.png" in captured.err
+    assert not missing_path.exists()
+    assert manifest_path.read_bytes() == original_manifest
+    missing_path.write_bytes(missing_bytes)
+
+    extra_path = work / "extra.csv"
+    extra_path.write_text("extra", encoding="utf-8")
+    assert main(["reproduce", "--verify", "--output-dir", str(work)]) == 1
+    captured = capsys.readouterr()
+    assert "unexpected: extra.csv" in captured.err
+    assert extra_path.read_text(encoding="utf-8") == "extra"
+    assert manifest_path.read_bytes() == original_manifest
+    extra_path.unlink()
+    assert main(["reproduce", "--verify", "--output-dir", str(work)]) == 0
+    assert "Checksum verification PASSED" in capsys.readouterr().out
+
+
+def test_verify_requires_manifest_with_exact_expected_inventory(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    empty_dir = tmp_path / "empty"
+    assert main(["reproduce", "--verify", "--output-dir", str(empty_dir)]) == 2
+    assert "requires an existing checksum manifest" in capsys.readouterr().err
+    assert not empty_dir.exists()
+
+    bad_dir = tmp_path / "bad-manifest"
+    bad_dir.mkdir()
+    (bad_dir / "foo.csv").write_text("x", encoding="utf-8")
+    (bad_dir / MANIFEST_NAME).write_text(
+        f"{sha256_file(bad_dir / 'foo.csv')}  foo.csv\n", encoding="utf-8"
+    )
+    assert main(["reproduce", "--verify", "--output-dir", str(bad_dir)]) == 2
+    captured = capsys.readouterr()
+    assert "does not list exactly the expected 23 result files" in captured.err
+    assert "missing from manifest: closed_loop_step.csv" in captured.err
+    assert "unexpected in manifest: foo.csv" in captured.err
+    assert (bad_dir / "foo.csv").read_text(encoding="utf-8") == "x"
+
+
+def test_verify_detects_fresh_rerun_mismatch_without_overwriting(
+    reproduced_output: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    work = tmp_path / "work"
+    shutil.copytree(reproduced_output, work)
+    manifest_bytes = (work / MANIFEST_NAME).read_bytes()
+    csv_path = work / "open_loop_step.csv"
+    csv_bytes = csv_path.read_bytes()
+
+    def fake_run(output_dir: Path) -> int:
+        target = Path(output_dir)
+        for name in EXPECTED_RESULT_FILES:
+            (target / name).write_bytes(b"not the recorded output")
+        return 0
+
+    monkeypatch.setattr(cli_module, "_run_reproduction_commands", fake_run)
+    assert main(["reproduce", "--verify", "--output-dir", str(work)]) == 1
+    captured = capsys.readouterr()
+    assert "Checksum verification FAILED: 23 of 23 files differ" in captured.err
+    assert "Freshly regenerated outputs differ from the manifest" in captured.err
+    assert "Existing outputs and the manifest were left untouched" in captured.err
+    assert csv_path.read_bytes() == csv_bytes
+    assert (work / MANIFEST_NAME).read_bytes() == manifest_bytes
+
+
+def test_reproduce_refuses_incomplete_or_extra_output_set(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+
+    def fake_run(target: Path) -> int:
+        directory = Path(target)
+        for name in EXPECTED_RESULT_FILES[:-1]:
+            (directory / name).write_bytes(b"stub")
+        (directory / "extra.csv").write_bytes(b"extra")
+        return 0
+
+    monkeypatch.setattr(cli_module, "_run_reproduction_commands", fake_run)
+    assert main(["reproduce", "--output-dir", str(output_dir)]) == 1
+    captured = capsys.readouterr()
+    assert "does not contain exactly the expected 23 result files" in captured.err
+    assert "missing: saturation_antiwindup_metrics.csv" in captured.err
+    assert "unexpected: extra.csv" in captured.err
+    assert not (output_dir / MANIFEST_NAME).exists()
 
 
 def test_parameter_sweep_command_writes_metrics_traces_and_two_figures(
