@@ -372,3 +372,151 @@ def test_sampling_delay_command_supports_custom_grid_and_rejects_bad_grid(
         assert exc_info.value.code == 2
         assert needle in capsys.readouterr().err
         assert not bad_dir.exists()
+
+
+def test_parameter_sweep_command_writes_metrics_traces_and_two_figures(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_dir = tmp_path / "out"
+
+    assert main(["parameter-sweep", "--output-dir", str(output_dir)]) == 0
+
+    metrics_path = output_dir / "parameter_sweep_metrics.csv"
+    traces_path = output_dir / "parameter_sweep_traces.csv"
+    heatmap_path = output_dir / "parameter_sweep.png"
+    traces_png_path = output_dir / "parameter_sweep_traces.png"
+    for path in (metrics_path, traces_path, heatmap_path, traces_png_path):
+        assert path.is_file()
+    for path in (heatmap_path, traces_png_path):
+        assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+        assert path.stat().st_size > 10_000
+
+    with metrics_path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 45
+    assert [row["case"] for row in rows[:3]] == [
+        "k_8_tau_0.125",
+        "k_10_tau_0.125",
+        "k_12_tau_0.125",
+    ]
+    by_case = {row["case"]: row for row in rows}
+    assert by_case["k_20_tau_0.25"]["settling_time_s"] == "0.310326"
+    assert by_case["k_8_tau_0.25"]["settling_time_s"] == ""
+    assert by_case["k_8_tau_0.25"]["steady_state_error_rad_s"] == "24.000000"
+    assert by_case["k_8_tau_0.25"]["required_voltage_V"] == "15.000000"
+    assert by_case["k_20_tau_0.125"]["settling_time_s"] == ""
+    assert by_case["k_20_tau_0.125"]["tail_peak_to_peak_rad_s"] == "9.994448"
+    assert by_case["k_40_tau_0.125"]["overshoot_percent"] == "18.159425"
+
+    with traces_path.open(encoding="utf-8", newline="") as handle:
+        traces = list(csv.DictReader(handle))
+    assert len(traces) == 36_045
+    fast_tail = [
+        row
+        for row in traces
+        if row["case"] == "k_20_tau_0.125" and row["time_s"] in {"7.900000", "7.910000"}
+    ]
+    assert [float(row["speed_rad_s"]) for row in fast_tail] == pytest.approx(
+        [120.0, 110.005552], abs=1e-5
+    )
+
+    out = capsys.readouterr().out
+    assert (
+        "Parameter sweep: r = 120 rad/s, Kp=1, Ki=5, Kd=0.002, Ts = 0.01 s, "
+        "delay = 0 steps, u_limit = ±12 V, anti-windup = on, duration = 8 s"
+    ) in out
+    assert re.search(
+        r"^\s*20\s+0\.25\s+1\s+1\s+0\.137\s+0\.00\s+0\.310\s+0\.000\s+0\.00\s+0\.0\s+0\.15$",
+        out,
+        re.MULTILINE,
+    )
+    assert re.search(
+        r"^\s*8\s+0\.25\s+0\.4\s+1\s+n/a\s+0\.00\s+n/a\s+24\.000\s+20\.00\s+0\.0\s+8\.00$",
+        out,
+        re.MULTILINE,
+    )
+    assert re.search(
+        r"^\s*20\s+0\.125\s+1\s+0\.5\s+0\.068\s+0\.94\s+n/a\s+4\.936\s+4\.11\s+10\.0\s+4\.01$",
+        out,
+        re.MULTILINE,
+    )
+    assert re.search(
+        r"^\s*40\s+0\.125\s+2\s+0\.5\s+0\.029\s+18\.16\s+n/a\s+6\.440\s+5\.37\s+55\.8\s+4\.99$",
+        out,
+        re.MULTILINE,
+    )
+    assert "Note: n/a = not inside and staying in the ±2% band" in out
+    assert "no delay, no load, no noise, and no retuning" in out
+    assert "K = 8 (15 V) requires more than the ±12 V limit" in out
+    assert "K = 10 (12 V) requires exactly the ±12 V limit" in out
+    assert f"Saved: {metrics_path}" in out
+    assert f"Saved: {traces_path}" in out
+    assert f"Saved: {heatmap_path}" in out
+    assert f"Saved: {traces_png_path}" in out
+
+
+def test_parameter_sweep_command_supports_custom_kd_zero_grid_and_rejects_bad_inputs(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_dir = tmp_path / "custom"
+    assert (
+        main(
+            [
+                "parameter-sweep",
+                "--k-values",
+                "20,40",
+                "--tau-values",
+                "0.125,0.25",
+                "--kd",
+                "0",
+                "--output-dir",
+                str(output_dir),
+            ]
+        )
+        == 0
+    )
+    with (output_dir / "parameter_sweep_metrics.csv").open(
+        encoding="utf-8", newline=""
+    ) as handle:
+        rows = list(csv.DictReader(handle))
+    assert [row["case"] for row in rows] == [
+        "k_20_tau_0.125",
+        "k_40_tau_0.125",
+        "k_20_tau_0.25",
+        "k_40_tau_0.25",
+    ]
+    by_case = {row["case"]: row for row in rows}
+    assert {row["kd"] for row in rows} == {"0"}
+    assert by_case["k_20_tau_0.125"]["settling_time_s"] == "0.256371"
+    assert by_case["k_40_tau_0.25"]["settling_time_s"] == "0.106674"
+    assert by_case["k_40_tau_0.125"]["settling_time_s"] == ""
+    assert by_case["k_40_tau_0.125"]["tail_peak_to_peak_rad_s"] == "53.902518"
+    assert (output_dir / "parameter_sweep.png").stat().st_size > 10_000
+    assert (output_dir / "parameter_sweep_traces.png").stat().st_size > 10_000
+    with (output_dir / "parameter_sweep_traces.csv").open(
+        encoding="utf-8", newline=""
+    ) as handle:
+        trace_rows = list(csv.DictReader(handle))
+    assert len(trace_rows) == 4 * 801
+    out = capsys.readouterr().out
+    assert "Kd=0" in out
+    assert "K = 8" not in out
+    assert "K = 10" not in out
+
+    bad_cases = [
+        (["--k-values", "20,abc"], "k-values"),
+        (["--tau-values", "0.25,0.25"], "重复"),
+        (["--k-values", "20,0"], "有限正数"),
+        (["--ts", "0.03"], "整数倍"),
+        (["--duration", "0.2", "--ts", "0.03"], "整数倍"),
+        (["--setpoint", "0"], "有限的正数"),
+    ]
+    for index, (flags, needle) in enumerate(bad_cases):
+        bad_dir = tmp_path / f"bad-{index}"
+        with pytest.raises(SystemExit) as exc_info:
+            main(["parameter-sweep", *flags, "--output-dir", str(bad_dir)])
+        assert exc_info.value.code == 2
+        assert needle in capsys.readouterr().err
+        assert not bad_dir.exists()

@@ -11,15 +11,24 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.colors import Normalize
+from matplotlib.patches import Rectangle
 
 from .closed_loop import ClosedLoopResult
 from .experiments import (
     ANTI_WINDUP_LABELS,
     OpenLoopResult,
+    PARAMETER_SWEEP_TRACE_CASES,
     load_step_info,
     saturated_time_s,
 )
-from .metrics import DisturbanceMetrics, StepMetrics, tail_peak_to_peak
+from .metrics import (
+    DisturbanceMetrics,
+    StepMetrics,
+    compute_step_metrics,
+    tail_peak_to_peak,
+)
+from .model import NOMINAL_MOTOR
 
 
 def plot_open_loop_step(result: OpenLoopResult, path: str | Path) -> Path:
@@ -1179,6 +1188,467 @@ def plot_sampling_delay_comparison(
             "The ±2% band is shaded; the dashed line is the setpoint."
         ),
         fontsize=7.9,
+        color="#4b5563",
+    )
+    fig.savefig(path, dpi=160, facecolor="white", metadata={"Software": "dc-motor-control-lab"})
+    plt.close(fig)
+    return path
+
+
+# ---------------------------------------------------------------------------
+# W6：参数摄动热图与典型轨迹
+# ---------------------------------------------------------------------------
+
+
+def _sweep_metric(
+    metrics: Mapping[str, StepMetrics],
+    key: str,
+    result: ClosedLoopResult,
+) -> StepMetrics:
+    """取预先计算好的指标；调用方没提供时按同一口径补算。"""
+    metric = metrics.get(key)
+    if metric is None:
+        metric = compute_step_metrics(result.t, result.speed, result.setpoint)
+    return metric
+
+
+def _sweep_pair_key(plant_k: float, plant_tau: float) -> tuple[float, float]:
+    return (round(float(plant_k), 12), round(float(plant_tau), 12))
+
+
+def plot_parameter_sweep_heatmaps(
+    results: Mapping[str, ClosedLoopResult],
+    metrics: Mapping[str, StepMetrics],
+    path: str | Path,
+) -> Path:
+    """画 2×2 参数摄动热图：调节时间、超调、尾窗 p-p 与稳态误差。
+
+    每个格子的数值就是该 ``(K, τ)`` 案例的指标；灰格表示 ``settling_time``
+    为 ``None``（8 s 的 ±2% 双样本口径下未稳定，不是发散证明）。
+    黑框标出标称点 ``K=20, τ=0.25 s``；非有限值不会被悄悄跳过。
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not results:
+        raise ValueError("results 不能为空，无法绘制参数摄动热图")
+
+    by_pair: dict[tuple[float, float], tuple[str, ClosedLoopResult]] = {}
+    for key, result in results.items():
+        pair = _sweep_pair_key(result.motor.K, result.motor.tau)
+        if pair in by_pair:
+            raise ValueError(f"参数摄动结果包含重复的 (K, τ) 组合：{pair}")
+        by_pair[pair] = (key, result)
+
+    ks = sorted({pair[0] for pair in by_pair})
+    taus = sorted({pair[1] for pair in by_pair})
+    shape = (len(taus), len(ks))
+    values: dict[str, np.ndarray] = {
+        "settle": np.full(shape, np.nan),
+        "os": np.full(shape, np.nan),
+        "tail": np.full(shape, np.nan),
+        "sse": np.full(shape, np.nan),
+    }
+    present: set[tuple[int, int]] = set()
+    for i, tau in enumerate(taus):
+        for j, plant_k in enumerate(ks):
+            found = by_pair.get(_sweep_pair_key(plant_k, tau))
+            if found is None:
+                continue
+            key, result = found
+            metric = _sweep_metric(metrics, key, result)
+            present.add((i, j))
+            if metric.settling_time_s is not None:
+                values["settle"][i, j] = float(metric.settling_time_s)
+            values["os"][i, j] = float(metric.overshoot_percent)
+            values["tail"][i, j] = float(tail_peak_to_peak(result.speed))
+            values["sse"][i, j] = float(metric.steady_state_error_rad_s)
+
+    panels = [
+        {
+            "key": "settle",
+            "title": "Settling time (s)",
+            "cmap": "Greens",
+            "fmt": "{:.3f}",
+            "na": "n/a",
+            "cbar": "s",
+        },
+        {
+            "key": "os",
+            "title": "Peak overshoot (%)",
+            "cmap": "Oranges",
+            "fmt": "{:.2f}",
+            "na": "n/a",
+            "cbar": "%",
+        },
+        {
+            "key": "tail",
+            "title": "Tail peak-to-peak (rad/s)",
+            "cmap": "Purples",
+            "fmt": "{:.1f}",
+            "na": "n/a",
+            "cbar": "rad/s",
+        },
+        {
+            "key": "sse",
+            "title": "Steady-state error (rad/s)",
+            "cmap": "Blues",
+            "fmt": "{:.2f}",
+            "na": "n/a",
+            "cbar": "rad/s",
+        },
+    ]
+
+    fig, axes = plt.subplots(2, 2, figsize=(12.6, 9.4))
+    fig.patch.set_facecolor("white")
+    fig.subplots_adjust(
+        left=0.072, right=0.968, top=0.855, bottom=0.135, hspace=0.38, wspace=0.22
+    )
+    nominal_pair = _sweep_pair_key(NOMINAL_MOTOR.K, NOMINAL_MOTOR.tau)
+
+    for ax, panel in zip(axes.flat, panels):
+        ax.set_facecolor("white")
+        array = values[panel["key"]]
+        finite = array[np.isfinite(array)]
+        vmax = float(np.max(finite)) if finite.size else 1.0
+        if vmax <= 0.0:
+            vmax = 1.0
+        cmap = matplotlib.colormaps[panel["cmap"]].with_extremes(bad="#e5e7eb")
+        norm = Normalize(vmin=0.0, vmax=vmax)
+        masked = np.ma.masked_invalid(array)
+        image = ax.imshow(
+            masked,
+            origin="lower",
+            aspect="auto",
+            cmap=cmap,
+            norm=norm,
+            interpolation="nearest",
+        )
+
+        ax.set_xticks(range(len(ks)), [f"{plant_k:g}" for plant_k in ks])
+        ax.set_yticks(range(len(taus)), [f"{tau:g}" for tau in taus])
+        ax.set_xticks(np.arange(-0.5, len(ks), 1.0), minor=True)
+        ax.set_yticks(np.arange(-0.5, len(taus), 1.0), minor=True)
+        ax.grid(which="minor", color="white", linewidth=1.2)
+        ax.tick_params(which="minor", length=0)
+        ax.tick_params(axis="both", which="major", labelsize=8.8)
+        ax.set_xlabel("Plant gain K ((rad/s)/V)", fontsize=9.2)
+        ax.set_ylabel("Plant time constant τ (s)", fontsize=9.2)
+        ax.set_title(
+            panel["title"],
+            loc="left",
+            fontsize=11.2,
+            fontweight="bold",
+            pad=8,
+        )
+
+        for i in range(len(taus)):
+            for j in range(len(ks)):
+                value = array[i, j]
+                if np.isfinite(value):
+                    label = panel["fmt"].format(value)
+                    red, green, blue = cmap(norm(value))[:3]
+                    luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+                    text_color = "#ffffff" if luminance < 0.55 else "#111827"
+                else:
+                    label = panel["na"] if (i, j) in present else "–"
+                    text_color = "#374151"
+                ax.text(
+                    j,
+                    i,
+                    label,
+                    ha="center",
+                    va="center",
+                    fontsize=7.05,
+                    fontweight="bold",
+                    color=text_color,
+                    zorder=4,
+                )
+
+        if nominal_pair in by_pair:
+            ni = taus.index(nominal_pair[1])
+            nj = ks.index(nominal_pair[0])
+            for color, width in (("white", 4.4), ("#111827", 2.0)):
+                ax.add_patch(
+                    Rectangle(
+                        (nj - 0.5, ni - 0.5),
+                        1.0,
+                        1.0,
+                        fill=False,
+                        edgecolor=color,
+                        linewidth=width,
+                        zorder=7,
+                        clip_on=False,
+                    )
+                )
+
+        cbar = fig.colorbar(image, ax=ax, fraction=0.047, pad=0.028)
+        cbar.ax.tick_params(labelsize=7.8)
+        cbar.set_label(panel["cbar"], fontsize=8.4)
+
+    fig.suptitle(
+        "Parameter robustness: fixed PID gains under K and τ deviations",
+        x=0.032,
+        y=0.982,
+        ha="left",
+        fontsize=14,
+        fontweight="bold",
+    )
+    fig.text(
+        0.032,
+        0.936,
+        (
+            "Kp = 1, Ki = 5, Kd = 0.002 | Ts = 0.01 s, delay = 0 | "
+            "r = 120 rad/s | ±12 V, anti-windup = on | 8 s | "
+            "45 cases (full K × τ grid) | no retuning"
+        ),
+        fontsize=8.5,
+        color="#4b5563",
+    )
+    fig.text(
+        0.032,
+        0.024,
+        (
+            "Black outline = nominal cell (K = 20 (rad/s)/V, τ = 0.25 s). "
+            "Grey = settling time n/a (not inside the ±2% band with ≥ 2 consecutive end samples); "
+            "n/a is not proof of divergence.\n"
+            "Required steady-state voltage r/K: K = 8 needs 15 V > 12 V (cannot reach r); "
+            "K = 10 needs exactly 12 V (no headroom). Tail = last 10% (0.8 s). "
+            "Cells are annotated with the value shown; color scale starts at zero."
+        ),
+        fontsize=7.8,
+        color="#4b5563",
+    )
+    fig.savefig(path, dpi=160, facecolor="white", metadata={"Software": "dc-motor-control-lab"})
+    plt.close(fig)
+    return path
+
+
+def _parameter_trace_cases(
+    results: Mapping[str, ClosedLoopResult],
+) -> list[tuple[str, ClosedLoopResult]]:
+    """从结果中选 5 个代表案例；自定义小网格缺案例时退回已有案例。"""
+    by_pair: dict[tuple[float, float], tuple[str, ClosedLoopResult]] = {}
+    for key, result in results.items():
+        by_pair[_sweep_pair_key(result.motor.K, result.motor.tau)] = (key, result)
+    chosen: list[tuple[float, float]] = []
+    for plant_k, plant_tau in PARAMETER_SWEEP_TRACE_CASES:
+        pair = _sweep_pair_key(plant_k, plant_tau)
+        if pair in by_pair and pair not in chosen:
+            chosen.append(pair)
+    if not chosen:
+        chosen = list(by_pair)[:5]
+    else:
+        for pair in by_pair:
+            if len(chosen) >= len(PARAMETER_SWEEP_TRACE_CASES):
+                break
+            if pair not in chosen:
+                chosen.append(pair)
+    return [by_pair[pair] for pair in chosen]
+
+
+def _trace_case_label(plant_k: float, plant_tau: float) -> str:
+    labels = {
+        (20.0, 0.25): "Nominal",
+        (8.0, 0.25): "Low K (voltage-limited)",
+        (20.0, 0.125): "Fast plant",
+        (40.0, 0.25): "High K",
+        (40.0, 0.125): "Fast + high K",
+    }
+    prefix = labels.get((round(plant_k, 12), round(plant_tau, 12)))
+    base = f"K={plant_k:g}, τ={plant_tau:g} s"
+    return f"{prefix}: {base}" if prefix else base
+
+
+def plot_parameter_sweep_traces(
+    results: Mapping[str, ClosedLoopResult],
+    metrics: Mapping[str, StepMetrics],
+    path: str | Path,
+) -> Path:
+    """画五类代表案例的 0–2 s 速度轨迹与 7.8–8.0 s 尾部逐拍放大图。
+
+    左列让读者看清启动瞬态；右列用 0.01 s 的原始样本（带点标记）并逐案例
+    自动缩放 y 轴，2 拍（0.02 s）周期振荡的交替会在右列显现。右列不是新的
+    指标窗口：SSE、尾窗 p-p 与调节时间仍用完整 8 s 记录计算。
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    selected = _parameter_trace_cases(results)
+    if not selected:
+        raise ValueError("results 不能为空，无法绘制参数摄动轨迹")
+
+    row_count = len(selected)
+    fig, axes = plt.subplots(
+        row_count,
+        2,
+        figsize=(12.2, 2.0 + 2.28 * row_count),
+        gridspec_kw={"width_ratios": [1.62, 1.0]},
+        squeeze=False,
+    )
+    fig.patch.set_facecolor("white")
+    fig.subplots_adjust(
+        left=0.072,
+        right=0.985,
+        top=0.865 if row_count >= 3 else 0.80,
+        bottom=0.075,
+        hspace=0.62,
+        wspace=0.15,
+    )
+
+    first = selected[0][1]
+    target = float(first.setpoint)
+    band_low = target * 0.98
+    band_high = target * 1.02
+
+    for row, (key, result) in enumerate(selected):
+        left, right = axes[row]
+        metric = _sweep_metric(metrics, key, result)
+        plant_k = float(result.motor.K)
+        plant_tau = float(result.motor.tau)
+        color = "#1d4ed8" if row == 0 else "#7c3aed"
+        if (plant_k, plant_tau) == (8.0, 0.25):
+            color = "#b45309"
+        elif (plant_k, plant_tau) == (20.0, 0.25):
+            color = "#1d4ed8"
+
+        settle_text = (
+            "n/a"
+            if metric.settling_time_s is None
+            else f"{_optional_seconds(metric.settling_time_s)} s"
+        )
+        label = _trace_case_label(plant_k, plant_tau)
+        for ax in (left, right):
+            ax.set_facecolor("white")
+            ax.set_axisbelow(True)
+            ax.axhspan(band_low, band_high, color="#fde68a", alpha=0.55, linewidth=0, zorder=0)
+            ax.axhline(
+                target,
+                color="#374151",
+                linewidth=1.0,
+                linestyle=(0, (5, 4)),
+                zorder=1,
+            )
+            ax.grid(True, color="#d1d5db", linewidth=0.6, alpha=0.55, zorder=0)
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+            ax.tick_params(axis="both", labelsize=8.2)
+
+        # 左列：0–2 s 的全部样本（不抽样）
+        left_mask = result.t <= 2.0 + 1e-9
+        left.plot(
+            result.t[left_mask],
+            result.speed[left_mask],
+            color=color,
+            linewidth=1.55,
+            zorder=3,
+        )
+        left.set_xlim(0.0, 2.0)
+        left.set_ylim(0.0, max(128.0, float(np.max(result.speed)) * 1.07))
+        left.set_xticks([0.0, 0.5, 1.0, 1.5, 2.0])
+        left.set_ylabel("Speed ω (rad/s)", fontsize=8.5)
+        left.set_title(
+            f"{label} — settle {settle_text}, overshoot {metric.overshoot_percent:.2f}%",
+            loc="left",
+            fontsize=9.3,
+            fontweight="bold",
+            pad=6,
+        )
+        required_voltage = target / plant_k
+        if required_voltage > 12.0 + 1e-9:
+            left.text(
+                0.55,
+                0.44,
+                f"needs {required_voltage:.1f} V > 12 V\npeak {float(np.max(result.speed)):.1f} rad/s",
+                transform=left.transAxes,
+                fontsize=8.0,
+                color="#92400e",
+                ha="center",
+                va="center",
+                bbox={"boxstyle": "round,pad=0.32", "facecolor": "white", "edgecolor": "#f59e0b", "alpha": 0.9},
+                zorder=5,
+            )
+
+        # 右列：末 0.2 s，逐拍打点，按案例自动缩放
+        tail_mask = result.t >= 7.8 - 1e-9
+        tail_t = result.t[tail_mask]
+        tail_speed = result.speed[tail_mask]
+        tail_count = max(1, int(np.ceil(result.speed.size * 0.1)))
+        tail_mean = float(np.mean(result.speed[-tail_count:]))
+        tail_pp = tail_peak_to_peak(result.speed)
+        right.plot(
+            tail_t,
+            tail_speed,
+            color=color,
+            linewidth=1.35,
+            marker="o",
+            markersize=2.7,
+            markerfacecolor="white",
+            markeredgewidth=1.0,
+            zorder=3,
+        )
+        span = float(np.max(tail_speed) - np.min(tail_speed))
+        pad = max(1.5, 0.35 * span)
+        right.set_ylim(float(np.min(tail_speed)) - pad, float(np.max(tail_speed)) + pad)
+        right.set_xlim(7.8, 8.0)
+        right.set_xticks([7.8, 7.85, 7.9, 7.95, 8.0])
+        outside = abs(tail_mean - target) > target * 0.02
+        right.set_title(
+            f"Tail 7.8–8.0 s: mean {tail_mean:.2f}, p-p {tail_pp:.2f} rad/s",
+            loc="left",
+            fontsize=8.6,
+            fontweight="bold",
+            pad=6,
+        )
+        if outside:
+            right.text(
+                0.015,
+                0.965,
+                "outside ±2% band",
+                transform=right.transAxes,
+                ha="left",
+                va="top",
+                fontsize=7.3,
+                color="#92400e",
+                bbox={
+                    "boxstyle": "round,pad=0.25",
+                    "facecolor": "white",
+                    "edgecolor": "#f59e0b",
+                    "alpha": 0.9,
+                },
+                zorder=6,
+            )
+
+    for ax in axes[-1]:
+        ax.set_xlabel("Time (s)", fontsize=8.8)
+
+    fig.suptitle(
+        "Fixed-gain robustness: same PID, different K and τ",
+        x=0.032,
+        y=0.985,
+        ha="left",
+        fontsize=14,
+        fontweight="bold",
+    )
+    fig.text(
+        0.032,
+        0.945,
+        (
+            "Kp = 1, Ki = 5, Kd = 0.002 | Ts = 0.01 s, delay = 0 | "
+            "r = 120 rad/s | ±12 V, anti-windup = on | 8 s | no retuning"
+        ),
+        fontsize=8.5,
+        color="#4b5563",
+    )
+    fig.text(
+        0.032,
+        0.018,
+        (
+            "Left: 0–2 s of each 8 s record (all samples). Right: last 0.2 s, y-axis auto-scaled per case; "
+            "markers show every 0.01 s sample — alternating levels reveal a 2-sample (0.02 s) cycle.\n"
+            "Shaded band = ±2% around 120 rad/s; dashed = setpoint. K=20, τ=0.125: sampling the last 0.8 s every "
+            "0.1 s gives only 120.000 rad/s, yet the full 0.01 s record has SSE 4.94 and tail p-p 9.99. "
+            "Metrics use the full 8 s."
+        ),
+        fontsize=7.7,
         color="#4b5563",
     )
     fig.savefig(path, dpi=160, facecolor="white", metadata={"Software": "dc-motor-control-lab"})

@@ -1,4 +1,4 @@
-"""命令行入口：开环阶跃、闭环 PID、P/PI/PID 对比、anti-windup、负载扰动与数字实现。"""
+"""命令行入口：开环阶跃、闭环 PID、P/PI/PID 对比、anti-windup、负载扰动、数字实现与参数摄动。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,10 @@ from .closed_loop import simulate_closed_loop
 from .control import PIDController
 from .experiments import (
     ANTI_WINDUP_CASES,
+    PARAMETER_SWEEP_DURATION,
+    PARAMETER_SWEEP_K_VALUES,
+    PARAMETER_SWEEP_TAU_VALUES,
+    PARAMETER_SWEEP_TS,
     SAMPLING_DELAY_DURATION,
     SAMPLING_DELAY_PERIODS,
     SAMPLING_DELAY_STEPS,
@@ -20,6 +24,7 @@ from .experiments import (
     simulate_controller_comparison,
     simulate_load_disturbance_comparison,
     simulate_open_loop_step,
+    simulate_parameter_sweep,
     simulate_sampling_delay_comparison,
     write_anti_windup_metrics_csv,
     write_closed_loop_csv,
@@ -27,6 +32,8 @@ from .experiments import (
     write_load_disturbance_metrics_csv,
     write_load_disturbance_traces_csv,
     write_open_loop_csv,
+    write_parameter_sweep_metrics_csv,
+    write_parameter_sweep_traces_csv,
     write_sampling_delay_metrics_csv,
     write_sampling_delay_traces_csv,
 )
@@ -38,6 +45,8 @@ from .plotting import (
     plot_controller_comparison,
     plot_load_disturbance_comparison,
     plot_open_loop_step,
+    plot_parameter_sweep_heatmaps,
+    plot_parameter_sweep_traces,
     plot_sampling_delay_comparison,
 )
 
@@ -172,6 +181,62 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sampling_delay.add_argument("--setpoint", type=float, default=120.0, help="转速给定，单位 rad/s（默认 120）")
     sampling_delay.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("results"),
+        help="输出目录（默认 results）",
+    )
+
+    default_k_values = ",".join(f"{value:g}" for value in PARAMETER_SWEEP_K_VALUES)
+    default_tau_values = ",".join(f"{value:g}" for value in PARAMETER_SWEEP_TAU_VALUES)
+    parameter_sweep = subparsers.add_parser(
+        "parameter-sweep",
+        help=(
+            "扫描对象增益 K 与时间常数 τ：固定 PID 增益下比较调节时间、超调、"
+            "稳态误差与尾窗峰峰值，保留全部失败案例。"
+        ),
+    )
+    parameter_sweep.add_argument("--kp", type=float, default=1.0, help="比例增益 Kp（默认 1.0）")
+    parameter_sweep.add_argument("--ki", type=float, default=5.0, help="积分增益 Ki（默认 5.0）")
+    parameter_sweep.add_argument("--kd", type=float, default=0.002, help="微分增益 Kd（默认 0.002；0 即关闭微分）")
+    parameter_sweep.add_argument(
+        "--k-values",
+        default=default_k_values,
+        metavar="LIST",
+        help=(
+            "逗号分隔的对象稳态增益 K，单位 (rad/s)/V（默认 "
+            f"{default_k_values}；顺序保留）"
+        ),
+    )
+    parameter_sweep.add_argument(
+        "--tau-values",
+        default=default_tau_values,
+        metavar="LIST",
+        help=(
+            "逗号分隔的对象时间常数 τ，单位 s（默认 "
+            f"{default_tau_values}；顺序保留）"
+        ),
+    )
+    parameter_sweep.add_argument(
+        "--ts",
+        type=float,
+        default=PARAMETER_SWEEP_TS,
+        help=(
+            f"采样周期 Ts，单位 s（默认 {PARAMETER_SWEEP_TS:g}；"
+            "duration 必须是它的整数倍）"
+        ),
+    )
+    parameter_sweep.add_argument(
+        "--duration",
+        type=float,
+        default=PARAMETER_SWEEP_DURATION,
+        help=(
+            f"每个案例的仿真时长，单位 s（默认 {PARAMETER_SWEEP_DURATION:g}；"
+            "必须是 Ts 的整数倍）"
+        ),
+    )
+    parameter_sweep.add_argument("--setpoint", type=float, default=120.0, help="转速给定，单位 rad/s（默认 120）")
+    parameter_sweep.add_argument(
         "--output-dir",
         type=Path,
         default=Path("results"),
@@ -488,6 +553,103 @@ def _run_sampling_delay(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_parameter_sweep(args: argparse.Namespace) -> int:
+    k_values = _parse_float_list(args.k_values, "k-values")
+    tau_values = _parse_float_list(args.tau_values, "tau-values")
+    results = simulate_parameter_sweep(
+        setpoint=args.setpoint,
+        duration=args.duration,
+        plant_k_values=k_values,
+        plant_tau_values=tau_values,
+        sampling_period=args.ts,
+        kp=args.kp,
+        ki=args.ki,
+        kd=args.kd,
+    )
+    metrics = {
+        name: compute_step_metrics(result.t, result.speed, result.setpoint)
+        for name, result in results.items()
+    }
+    output_dir: Path = args.output_dir
+    metrics_path = write_parameter_sweep_metrics_csv(
+        results, output_dir / "parameter_sweep_metrics.csv"
+    )
+    traces_path = write_parameter_sweep_traces_csv(
+        results, output_dir / "parameter_sweep_traces.csv"
+    )
+    heatmap_path = plot_parameter_sweep_heatmaps(
+        results,
+        metrics,
+        output_dir / "parameter_sweep.png",
+    )
+    traces_png_path = plot_parameter_sweep_traces(
+        results,
+        metrics,
+        output_dir / "parameter_sweep_traces.png",
+    )
+    first = next(iter(results.values()))
+    print(
+        f"Parameter sweep: r = {first.setpoint:g} rad/s, "
+        f"Kp={first.controller.kp:g}, Ki={first.controller.ki:g}, Kd={first.controller.kd:g}, "
+        f"Ts = {first.dt:g} s, delay = 0 steps, "
+        f"u_limit = ±{first.controller.output_limit:g} V, "
+        f"anti-windup = {'on' if first.controller.anti_windup else 'off'}, "
+        f"duration = {first.t[-1]:g} s"
+    )
+    print(
+        f"{'K':>4} {'tau':>6} {'K/K0':>5} {'tau/tau0':>8} {'rise_s':>7} {'OS_%':>6} "
+        f"{'settle_s':>8} {'sse_rad_s':>9} {'sse_%':>7} {'tail_pp':>8} {'sat_s':>6}"
+    )
+    for name, result in results.items():
+        metric = metrics[name]
+        plant_k = float(result.motor.K)
+        plant_tau = float(result.motor.tau)
+        print(
+            f"{plant_k:>4g} {plant_tau:>6g} "
+            f"{plant_k / NOMINAL_MOTOR.K:>5g} {plant_tau / NOMINAL_MOTOR.tau:>8g} "
+            f"{_format_seconds(metric.rise_time_s):>7} {metric.overshoot_percent:>6.2f} "
+            f"{_format_seconds(metric.settling_time_s):>8} "
+            f"{metric.steady_state_error_rad_s:>9.3f} "
+            f"{metric.steady_state_error_percent:>7.2f} "
+            f"{tail_peak_to_peak(result.speed):>8.1f} "
+            f"{saturated_time_s(result):>6.2f}"
+        )
+    print("Note: n/a = not inside and staying in the ±2% band by the end of the record; n/a does not prove divergence.")
+    print(
+        "Note: same fixed gains for every case; no delay, no load, no noise, and no retuning. "
+        "tail_pp = peak-to-peak of the last 10% of the record; sat_s = time demand exceeds ±12 V."
+    )
+    limit = first.controller.output_limit if first.controller.output_limit is not None else 12.0
+    required_by_k: dict[float, float] = {}
+    for result in results.values():
+        required_by_k[float(result.motor.K)] = float(result.setpoint) / float(result.motor.K)
+    infeasible = sorted(value for value, voltage in required_by_k.items() if voltage > limit + 1e-9)
+    at_limit = sorted(
+        value for value, voltage in required_by_k.items() if abs(voltage - limit) <= 1e-9
+    )
+    if infeasible:
+        values = ", ".join(
+            f"{value:g} ({required_by_k[value]:g} V)" for value in infeasible
+        )
+        print(
+            f"Note: K = {values} requires more than the ±{limit:g} V limit at steady state; "
+            "those cases cannot reach the setpoint under the voltage limit (they saturate)."
+        )
+    if at_limit:
+        values = ", ".join(
+            f"{value:g} ({required_by_k[value]:g} V)" for value in at_limit
+        )
+        print(
+            f"Note: K = {values} requires exactly the ±{limit:g} V limit at steady state, "
+            "leaving no steady-state voltage headroom."
+        )
+    print(f"Saved: {metrics_path}")
+    print(f"Saved: {traces_path}")
+    print(f"Saved: {heatmap_path}")
+    print(f"Saved: {traces_png_path}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -525,6 +687,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "sampling-delay":
         try:
             return _run_sampling_delay(args)
+        except ValueError as exc:
+            parser.error(str(exc))
+
+    if args.command == "parameter-sweep":
+        try:
+            return _run_parameter_sweep(args)
         except ValueError as exc:
             parser.error(str(exc))
 
