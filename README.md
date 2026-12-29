@@ -2,7 +2,7 @@
 
 用 Python 把自动控制原理中的建模、PID 和时域指标，做成一个可运行、可复现、能讲清楚的实验项目。
 
-> 项目状态：学习进行中（2026-12-29）。**已完成**：环境与骨架、一阶电机模型、精确 ZOH 离散、开环阶跃图与 CSV、48 项 pytest 测试。**尚未完成**：PID 控制器、电压限幅与抗积分饱和、负载扰动、自动时域指标、采样/参数摄动实验、GitHub Actions 和 `v1.0.0` Release。下面未勾选的“计划做”条目都还没有实现。
+> 项目状态：学习进行中（2026-12-29）。第 1 周里程碑 [`v0.1.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.1.0) 已发布。**已完成**：环境与骨架、一阶电机模型、精确 ZOH 离散、开环阶跃图与 CSV、48 项 pytest 测试。**尚未完成**：PID 控制器、电压限幅与抗积分饱和、负载扰动、自动时域指标、采样/参数摄动实验、GitHub Actions 和 `v1.0.0` Release。下面未勾选的“计划做”条目都还没有实现。
 
 ## 问题定义
 
@@ -118,7 +118,7 @@ Python 3.13 · NumPy · Matplotlib · pytest · Git / GitHub
 版本输出应为：
 
 ```text
-dc-motor-control-lab 0.1.0.dev0
+dc-motor-control-lab 0.1.0
 ```
 
 ## 说明
