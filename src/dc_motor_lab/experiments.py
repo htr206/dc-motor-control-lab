@@ -1,14 +1,19 @@
-"""可复现的开环阶跃实验：数据生成与 CSV 输出。"""
+"""可复现的实验：开环阶跃，以及闭环 P/PI/PID 对比的数据生成与 CSV 输出。"""
 
 from __future__ import annotations
 
+import csv
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Mapping
 
 import numpy as np
 from numpy.typing import NDArray
 
+from .closed_loop import ClosedLoopResult, simulate_closed_loop
+from .control import PIDController
+from .metrics import StepMetrics, compute_step_metrics
 from .model import (
     NOMINAL_MOTOR,
     FirstOrderMotor,
@@ -108,4 +113,139 @@ def write_open_loop_csv(result: OpenLoopResult, path: str | Path) -> Path:
         comments="",
         fmt=["%.6f", "%.6f", "%.10f", "%.6f"],
     )
+    return path
+
+
+@dataclass(frozen=True)
+class ControllerSpec:
+    """P/PI/PID 对比中的一个控制器配置。"""
+
+    name: str
+    kp: float
+    ki: float
+    kd: float
+
+
+# 对比时固定 Kp、Ki，只改变是否有积分和微分作用；Ts 与限幅条件由实验参数给出。
+CONTROLLER_SPECS: tuple[ControllerSpec, ...] = (
+    ControllerSpec(name="P", kp=1.0, ki=0.0, kd=0.0),
+    ControllerSpec(name="PI", kp=1.0, ki=5.0, kd=0.0),
+    ControllerSpec(name="PID", kp=1.0, ki=5.0, kd=0.002),
+)
+
+
+def simulate_controller_comparison(
+    *,
+    setpoint: float = 120.0,
+    duration: float = 4.0,
+    dt: float = 0.01,
+    output_limit: float | None = 12.0,
+    anti_windup: bool = True,
+) -> dict[str, ClosedLoopResult]:
+    """在相同给定、采样周期和限幅条件下运行 P/PI/PID 三组阶跃。
+
+    返回按 P、PI、PID 顺序排列的字典。默认条件为：给定 120 rad/s、
+    Ts = 0.01 s、限幅 ±12 V、anti-windup 开启。``output_limit=None`` 可做
+    无限幅对照，但不应被当作真实电机条件。
+    """
+    results: dict[str, ClosedLoopResult] = {}
+    for spec in CONTROLLER_SPECS:
+        controller = PIDController(
+            kp=spec.kp,
+            ki=spec.ki,
+            kd=spec.kd,
+            dt=dt,
+            output_limit=output_limit,
+            anti_windup=anti_windup,
+        )
+        results[spec.name] = simulate_closed_loop(
+            controller,
+            setpoint=setpoint,
+            duration=duration,
+        )
+    return results
+
+
+def write_closed_loop_csv(result: ClosedLoopResult, path: str | Path) -> Path:
+    """把闭环轨迹写成带单位的 CSV。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = np.column_stack(
+        [
+            result.t,
+            np.full_like(result.t, result.setpoint),
+            result.speed,
+            result.speed_rpm,
+            result.voltage,
+            result.voltage_unsaturated,
+            result.load_torque,
+        ]
+    )
+    np.savetxt(
+        path,
+        data,
+        delimiter=",",
+        header=(
+            "time_s,setpoint_rad_s,speed_rad_s,speed_rpm,"
+            "voltage_V,voltage_unsaturated_V,load_torque_Nm"
+        ),
+        comments="",
+        fmt=["%.6f", "%.6f", "%.10f", "%.6f", "%.6f", "%.6f", "%.6f"],
+    )
+    return path
+
+
+def _format_metric(value: float | None, digits: int = 6) -> str:
+    if value is None:
+        return ""
+    return f"{value:.{digits}f}"
+
+
+def write_controller_metrics_csv(
+    results: Mapping[str, ClosedLoopResult],
+    path: str | Path,
+) -> Path:
+    """写出 P/PI/PID 指标表；无法定义的值（如 P 的调节时间）留空。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = [
+        "controller",
+        "kp",
+        "ki",
+        "kd",
+        "ts_s",
+        "voltage_limit_V",
+        "anti_windup",
+        "rise_time_s",
+        "overshoot_percent",
+        "settling_time_s",
+        "steady_state_error_rad_s",
+        "steady_state_error_percent",
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for name, result in results.items():
+            metrics: StepMetrics = compute_step_metrics(
+                result.t, result.speed, result.setpoint
+            )
+            controller = result.controller
+            writer.writerow(
+                {
+                    "controller": name,
+                    "kp": f"{controller.kp:g}",
+                    "ki": f"{controller.ki:g}",
+                    "kd": f"{controller.kd:g}",
+                    "ts_s": f"{result.dt:g}",
+                    "voltage_limit_V": (
+                        "" if controller.output_limit is None else f"{controller.output_limit:g}"
+                    ),
+                    "anti_windup": str(controller.anti_windup),
+                    "rise_time_s": _format_metric(metrics.rise_time_s),
+                    "overshoot_percent": f"{metrics.overshoot_percent:.6f}",
+                    "settling_time_s": _format_metric(metrics.settling_time_s),
+                    "steady_state_error_rad_s": f"{metrics.steady_state_error_rad_s:.6f}",
+                    "steady_state_error_percent": f"{metrics.steady_state_error_percent:.6f}",
+                }
+            )
     return path
