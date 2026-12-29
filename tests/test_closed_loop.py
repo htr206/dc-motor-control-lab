@@ -24,6 +24,7 @@ def test_default_pid_step_tracks_setpoint_and_records_saturation():
     assert result.speed[0] == 0.0
     assert result.load_torque.shape == result.t.shape
     assert np.allclose(result.load_torque, 0.0)
+    assert result.measurement_delay_steps == 0
 
     assert np.max(np.abs(result.voltage)) <= 12.0 + 1e-12
     # 第一拍误差 120 rad/s，未限幅电压为 120 V，但实际只施加 12 V。
@@ -132,6 +133,71 @@ def test_zero_controller_reproduces_exact_zoh_open_loop_decay():
     assert np.allclose(result.speed, 100.0 * np.exp(-result.t / 0.25), atol=1e-9)
 
 
+def test_default_measurement_delay_equals_explicit_zero_delay():
+    controller = PIDController()
+    default = simulate_closed_loop(controller, duration=0.5)
+    explicit = simulate_closed_loop(controller, duration=0.5, measurement_delay_steps=0)
+    assert np.array_equal(default.speed, explicit.speed)
+    assert np.array_equal(default.voltage, explicit.voltage)
+    assert np.array_equal(default.voltage_unsaturated, explicit.voltage_unsaturated)
+    assert default.measurement_delay_steps == 0
+    assert explicit.measurement_delay_steps == 0
+
+
+def test_one_step_measurement_delay_reads_previous_sample():
+    # 纯比例控制器没有内部状态，便于把延迟的影响对应到具体采样值。
+    controller = PIDController(kp=1.0, ki=0.0, kd=0.0, dt=0.01, output_limit=None)
+    no_delay = simulate_closed_loop(controller, setpoint=5.0, duration=0.05)
+    delayed = simulate_closed_loop(
+        controller, setpoint=5.0, duration=0.05, measurement_delay_steps=1
+    )
+    assert delayed.measurement_delay_steps == 1
+    # k=0：都用初始测量值 0；k=1：延迟一拍仍用 y[0]=0，因此与 u[0] 相同。
+    assert delayed.voltage[0] == pytest.approx(no_delay.voltage[0])
+    assert delayed.voltage[1] == pytest.approx(5.0)
+    assert delayed.voltage[1] == pytest.approx(delayed.voltage[0])
+    # 无延迟在 k=1 已经使用 y[1]；延迟在 k=2 才使用同一个 y[1]。
+    assert no_delay.voltage[1] < 5.0
+    assert delayed.voltage[2] == pytest.approx(no_delay.voltage[1])
+    assert delayed.speed[1] == pytest.approx(no_delay.speed[1])
+
+
+def test_two_step_delay_holds_initial_speed_for_first_two_updates():
+    controller = PIDController(kp=1.0, ki=0.0, kd=0.0, dt=0.01, output_limit=None)
+    no_delay = simulate_closed_loop(
+        controller, setpoint=10.0, duration=0.05, initial_speed=5.0
+    )
+    delayed = simulate_closed_loop(
+        controller,
+        setpoint=10.0,
+        duration=0.05,
+        initial_speed=5.0,
+        measurement_delay_steps=2,
+    )
+    assert delayed.measurement_delay_steps == 2
+    # 前两拍没有历史测量值，都沿用 initial_speed=5：
+    # u[0] = u[1] = u[2] = 1·(10−5) = 5；u[3] 才使用 y[1]。
+    assert delayed.voltage[0] == pytest.approx(5.0)
+    assert delayed.voltage[1] == pytest.approx(5.0)
+    assert delayed.voltage[2] == pytest.approx(5.0)
+    assert no_delay.voltage[1] < 5.0
+    assert delayed.voltage[3] == pytest.approx(no_delay.voltage[1])
+
+
+def test_one_step_delay_with_default_pid_remains_stable_but_settles_later():
+    controller = PIDController()
+    no_delay = simulate_closed_loop(controller, duration=8.0)
+    delayed = simulate_closed_loop(controller, duration=8.0, measurement_delay_steps=1)
+    base_metrics = compute_step_metrics(no_delay.t, no_delay.speed, no_delay.setpoint)
+    delayed_metrics = compute_step_metrics(delayed.t, delayed.speed, delayed.setpoint)
+    assert np.max(np.abs(no_delay.speed - delayed.speed)) > 0.1
+    assert delayed_metrics.overshoot_percent < 0.1
+    assert delayed_metrics.settling_time_s is not None
+    assert base_metrics.settling_time_s is not None
+    assert delayed_metrics.settling_time_s > base_metrics.settling_time_s
+    assert delayed_metrics.steady_state_error_rad_s < 1e-3
+
+
 def test_simulation_does_not_mutate_input_controller():
     controller = PIDController()
     result = simulate_closed_loop(controller, duration=0.5)
@@ -181,6 +247,10 @@ def test_load_step_arguments_are_validated():
         ({"setpoint": math.nan}, ValueError),
         ({"initial_speed": math.inf}, ValueError),
         ({"load_torque": math.nan}, ValueError),
+        ({"measurement_delay_steps": -1}, ValueError),
+        ({"measurement_delay_steps": 1.5}, ValueError),
+        ({"measurement_delay_steps": True}, ValueError),
+        ({"measurement_delay_steps": "1"}, ValueError),
         ({"controller": "not a controller"}, TypeError),
     ],
 )

@@ -3,11 +3,16 @@
 控制器在采样时刻读取转速、计算控制电压；该电压在整个采样周期内保持不变
 （零阶保持），再由 :meth:`FirstOrderMotor.discrete_step` 精确更新转速。
 仿真步长就是控制器的采样周期 ``controller.dt``。
+
+默认读取当前拍的转速。可选的 ``measurement_delay_steps`` 模拟数字实现中的
+测量延迟：第 k 拍控制器看到的是 ``speed[max(0, k - d)]``，延迟期间沿用初始
+测量值（没有“负时间”的历史数据）。延迟一拍的实际时长等于一个采样周期。
 """
 
 from __future__ import annotations
 
 import math
+import numbers
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -24,6 +29,8 @@ class ClosedLoopResult:
     ``voltage`` 是实际施加的电压（已限幅）；``voltage_unsaturated`` 是控制器
     限幅前想给出的电压，用来观察饱和与积分饱和。``load_torque[k]`` 是
     区间 ``[t[k], t[k+1])`` 内施加的负载转矩；最后一个样本复制前一区间的值。
+    ``measurement_delay_steps`` 记录本次仿真使用的测量延迟拍数（0 表示
+    控制器读取当前拍转速）。
     """
 
     motor: FirstOrderMotor
@@ -34,6 +41,7 @@ class ClosedLoopResult:
     voltage: NDArray[np.float64]
     voltage_unsaturated: NDArray[np.float64]
     load_torque: NDArray[np.float64]
+    measurement_delay_steps: int = 0
 
     @property
     def dt(self) -> float:
@@ -58,6 +66,7 @@ def simulate_closed_loop(
     load_torque: float = 0.0,
     load_step_time: float | None = None,
     load_step_torque: float = 0.0,
+    measurement_delay_steps: int = 0,
 ) -> ClosedLoopResult:
     """用精确 ZOH 模型仿真恒给定转速下的离散闭环响应。
 
@@ -79,6 +88,11 @@ def simulate_closed_loop(
     load_step_time, load_step_torque:
         可选负载阶跃：从 ``load_step_time``（s）开始额外施加
         ``load_step_torque``（N·m）。两者要么一起给出，要么都不给。
+    measurement_delay_steps:
+        测量延迟的拍数，非负整数（默认 0）。设为 ``d > 0`` 时，第 k 拍
+        控制器读取 ``speed[max(0, k - d)]``；前 d 拍沿用 ``initial_speed``。
+        一拍延迟的时长就是一个采样周期 ``controller.dt``，因此不同 Ts 下
+        相同拍数的实际延迟时间不同。
 
     注意：本函数故意不把控制器输出电压强制截到 ``motor.u_max``。当
     ``controller.output_limit`` 为 ``None`` 或大于 ``motor.u_max`` 时，
@@ -107,6 +121,18 @@ def simulate_closed_loop(
         raise ValueError(f"load_torque 必须是有限数，收到 {load_torque!r}")
     if not math.isfinite(step_torque):
         raise ValueError(f"load_step_torque 必须是有限数，收到 {load_step_torque!r}")
+    if isinstance(measurement_delay_steps, bool) or not isinstance(
+        measurement_delay_steps, numbers.Integral
+    ):
+        raise ValueError(
+            "measurement_delay_steps 必须是非负整数，收到 "
+            f"{measurement_delay_steps!r}"
+        )
+    delay_steps = int(measurement_delay_steps)
+    if delay_steps < 0:
+        raise ValueError(
+            f"measurement_delay_steps 必须是非负整数，收到 {measurement_delay_steps!r}"
+        )
 
     dt = controller.dt
     steps = int(round(duration / dt))
@@ -143,7 +169,8 @@ def simulate_closed_loop(
     speed[0] = initial_speed
 
     for k in range(steps):
-        applied = sim_controller.update(setpoint, float(speed[k]))
+        measurement = float(speed[k - delay_steps] if k >= delay_steps else initial_speed)
+        applied = sim_controller.update(setpoint, measurement)
         voltage[k] = applied
         # update() 之后 last_unsaturated 一定已被赋值。
         voltage_unsaturated[k] = float(sim_controller.last_unsaturated)  # type: ignore[arg-type]
@@ -173,4 +200,5 @@ def simulate_closed_loop(
         voltage=voltage,
         voltage_unsaturated=voltage_unsaturated,
         load_torque=load,
+        measurement_delay_steps=delay_steps,
     )
