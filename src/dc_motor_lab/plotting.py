@@ -19,7 +19,7 @@ from .experiments import (
     load_step_info,
     saturated_time_s,
 )
-from .metrics import DisturbanceMetrics, StepMetrics
+from .metrics import DisturbanceMetrics, StepMetrics, tail_peak_to_peak
 
 
 def plot_open_loop_step(result: OpenLoopResult, path: str | Path) -> Path:
@@ -907,6 +907,280 @@ def plot_load_disturbance_comparison(
         color="#4b5563",
     )
     fig.subplots_adjust(left=0.08, right=0.985, top=0.875, bottom=0.215, hspace=0.24)
+    fig.savefig(path, dpi=160, facecolor="white", metadata={"Software": "dc-motor-control-lab"})
+    plt.close(fig)
+    return path
+
+
+def plot_sampling_delay_comparison(
+    results: Mapping[str, ClosedLoopResult],
+    metrics: Mapping[str, StepMetrics],
+    path: str | Path,
+) -> Path:
+    """画采样周期 × 测量延迟对照：各延迟组的转速、超调与尾窗峰峰值。
+
+    上方每个延迟拍数一个转速面板（不同 Ts 用不同颜色），展示 0–2 s 的
+    瞬态与振荡 onset；下方两个柱状图汇总整个 8 s 记录上的超调量与末尾
+    10% 的峰峰值。柱状图的颜色表示延迟拍数，与上方按 Ts 着色的线图区分。
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not results:
+        raise ValueError("results 不能为空")
+
+    first = next(iter(results.values()))
+    target = float(first.setpoint)
+    duration = float(first.t[-1])
+    x_end = min(2.0, duration)
+
+    delay_values = sorted({int(result.measurement_delay_steps) for result in results.values()})
+    ts_values = sorted({float(result.dt) for result in results.values()})
+    ts_colors = {
+        dt: ["#1d4ed8", "#059669", "#d97706", "#dc2626", "#7c3aed", "#0891b2", "#be123c", "#4b5563"][
+            index % 8
+        ]
+        for index, dt in enumerate(ts_values)
+    }
+    delay_colors = {
+        delay: ["#1d4ed8", "#d97706", "#7c3aed", "#059669", "#dc2626", "#0891b2"][
+            index % 6
+        ]
+        for index, delay in enumerate(delay_values)
+    }
+    by_pair: dict[tuple[float, int], tuple[str, ClosedLoopResult]] = {}
+    for key, result in results.items():
+        pair = (round(float(result.dt), 12), int(result.measurement_delay_steps))
+        if pair in by_pair:
+            raise ValueError(f"同一 (Ts, delay) 只能有一个案例，重复：{key}")
+        if key not in metrics:
+            raise ValueError(f"缺少案例 {key!r} 的指标")
+        by_pair[pair] = (key, result)
+
+    # 所有速度面板共用一个 y 范围，便于比较不同延迟拍数下的幅度。
+    window_series = [
+        result.speed[result.t <= x_end + 1e-9] for result in results.values()
+    ]
+    window_min = min(float(np.min(series)) for series in window_series)
+    window_max = max(float(np.max(series)) for series in window_series)
+    y_low = min(0.0, window_min) * 1.08
+    y_high = max(target * 1.25, window_max * 1.06)
+
+    delay_count = len(delay_values)
+    fig = plt.figure(figsize=(11.4, 3.05 * delay_count + 4.3))
+    fig.patch.set_facecolor("white")
+    grid = fig.add_gridspec(
+        delay_count + 1,
+        2,
+        height_ratios=[1.3] * delay_count + [1.0],
+        hspace=0.56,
+        wspace=0.20,
+        left=0.075,
+        right=0.975,
+        top=0.86,
+        bottom=0.095,
+    )
+
+    def _delay_title(delay: int) -> str:
+        if delay == 0:
+            return "No measurement delay"
+        if delay == 1:
+            return "One-step measurement delay"
+        return f"Measurement delay: {delay} steps"
+
+    for group_index, delay in enumerate(delay_values):
+        ax = fig.add_subplot(grid[group_index, :])
+        ax.set_facecolor("white")
+        ax.grid(True, color="#d1d5db", linewidth=0.6, alpha=0.7)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.axhspan(
+            target * 0.98,
+            target * 1.02,
+            color="#fef3c7",
+            alpha=0.75,
+            zorder=0,
+        )
+        ax.axhline(
+            target,
+            color="#374151",
+            linewidth=1.15,
+            linestyle="--",
+            zorder=1,
+        )
+
+        handles = []
+        for dt in ts_values:
+            found = by_pair.get((round(dt, 12), delay))
+            if found is None:
+                continue
+            _, result = found
+            line, = ax.plot(
+                result.t,
+                result.speed,
+                color=ts_colors[dt],
+                linewidth=2.45 if dt == ts_values[0] else 2.0,
+                label=f"Ts = {dt:g} s",
+                zorder=3,
+            )
+            handles.append(line)
+
+        rows = (len(handles) + 4) // 5
+        ax.set_xlim(0.0, x_end)
+        ax.set_ylim(y_low, y_high)
+        ax.set_ylabel("Speed ω (rad/s)")
+        ax.set_title(
+            _delay_title(delay),
+            loc="left",
+            fontsize=11.5,
+            fontweight="bold",
+            pad=26 + 14 * max(0, rows - 1),
+        )
+        if handles:
+            ax.legend(
+                handles,
+                [handle.get_label() for handle in handles],
+                loc="lower right",
+                bbox_to_anchor=(1.0, 1.012),
+                ncol=min(len(handles), 5),
+                frameon=False,
+                fontsize=8.0,
+                handlelength=2.1,
+                columnspacing=0.9,
+                borderaxespad=0.0,
+            )
+        if group_index == delay_count - 1:
+            ax.set_xlabel("Time (s)")
+        else:
+            ax.tick_params(labelbottom=False)
+
+    ax_over = fig.add_subplot(grid[delay_count, 0])
+    ax_tail = fig.add_subplot(grid[delay_count, 1])
+    for ax in (ax_over, ax_tail):
+        ax.set_facecolor("white")
+        ax.grid(True, axis="y", color="#d1d5db", linewidth=0.6, alpha=0.7)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.set_axisbelow(True)
+
+    x = np.arange(len(ts_values), dtype=float)
+    width = 0.8 / delay_count
+    all_overshoot = []
+    all_tail = []
+    for delay_index, delay in enumerate(delay_values):
+        offset = (delay_index - (delay_count - 1) / 2.0) * width
+        overshoot = np.full(len(ts_values), np.nan)
+        tail_pp = np.full(len(ts_values), np.nan)
+        for ts_index, dt in enumerate(ts_values):
+            found = by_pair.get((round(dt, 12), delay))
+            if found is None:
+                continue
+            key, result = found
+            overshoot[ts_index] = metrics[key].overshoot_percent
+            tail_pp[ts_index] = tail_peak_to_peak(result.speed)
+        label = (
+            "delay = 0 (no delay)"
+            if delay == 0
+            else f"delay = {delay} step" + ("" if delay == 1 else "s")
+        )
+        over_bars = ax_over.bar(
+            x + offset,
+            overshoot,
+            width * 0.92,
+            color=delay_colors[delay],
+            label=label,
+            zorder=3,
+        )
+        tail_bars = ax_tail.bar(
+            x + offset,
+            tail_pp,
+            width * 0.92,
+            color=delay_colors[delay],
+            label=label,
+            zorder=3,
+        )
+        ax_over.bar_label(
+            over_bars,
+            labels=["" if not np.isfinite(v) else f"{v:.2f}" for v in overshoot],
+            padding=2,
+            fontsize=7.2,
+            color="#374151",
+        )
+        ax_tail.bar_label(
+            tail_bars,
+            labels=["" if not np.isfinite(v) else f"{v:.1f}" for v in tail_pp],
+            padding=2,
+            fontsize=7.2,
+            color="#374151",
+        )
+        all_overshoot.extend(v for v in overshoot if np.isfinite(v))
+        all_tail.extend(v for v in tail_pp if np.isfinite(v))
+
+    for ax in (ax_over, ax_tail):
+        ax.set_xticks(x, [f"{dt:g}" for dt in ts_values])
+        ax.set_xlabel("Sampling period Ts (s)")
+    ax_over.set_ylabel("Overshoot (%)")
+    ax_over.set_title(
+        "Peak overshoot over the full record",
+        loc="left",
+        fontsize=10.8,
+        fontweight="bold",
+        pad=7,
+    )
+    ax_over.set_ylim(0.0, max(1.0, max(all_overshoot, default=0.0) * 1.22))
+    ax_tail.set_ylabel("Tail peak-to-peak (rad/s)")
+    ax_tail.set_title(
+        "Sustained oscillation: last 10% peak-to-peak",
+        loc="left",
+        fontsize=10.8,
+        fontweight="bold",
+        pad=7,
+    )
+    ax_tail.set_ylim(0.0, max(1.0, max(all_tail, default=0.0) * 1.16))
+    ax_over.legend(
+        loc="upper left",
+        frameon=False,
+        fontsize=7.8,
+        handlelength=1.6,
+        borderaxespad=0.4,
+    )
+
+    controller = first.controller
+    limit_text = (
+        "no limit" if controller.output_limit is None else f"±{controller.output_limit:g} V"
+    )
+    fig.suptitle(
+        "Digital implementation: sampling period and one-step measurement delay",
+        x=0.035,
+        y=0.985,
+        ha="left",
+        fontsize=14,
+        fontweight="bold",
+    )
+    fig.text(
+        0.035,
+        0.935,
+        (
+            f"Kp = {controller.kp:g}, Ki = {controller.ki:g}, Kd = {controller.kd:g} | "
+            f"r = {target:g} rad/s | {limit_text} | "
+            f"anti-windup = {'on' if controller.anti_windup else 'off'} | "
+            f"metrics over {duration:g} s; speed panels show 0–{x_end:g} s "
+            f"(shaded ±2% band, dashed setpoint)"
+        ),
+        fontsize=8.3,
+        color="#4b5563",
+    )
+    fig.text(
+        0.035,
+        0.012,
+        (
+            "Tail = last 10% of each full record. In the metrics CSV, blank settling time = "
+            "not inside the ±2% band at the end of the record.\n"
+            "Bars are colored by delay; speed lines are colored by Ts. "
+            "The ±2% band is shaded; the dashed line is the setpoint."
+        ),
+        fontsize=7.9,
+        color="#4b5563",
+    )
     fig.savefig(path, dpi=160, facecolor="white", metadata={"Software": "dc-motor-control-lab"})
     plt.close(fig)
     return path

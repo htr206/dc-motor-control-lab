@@ -249,3 +249,126 @@ def test_load_disturbance_command_reports_invalid_step_time(
     assert exc_info.value.code == 2
     assert "load_step_time" in capsys.readouterr().err
     assert not (tmp_path / "load_disturbance.png").exists()
+
+
+def test_sampling_delay_command_writes_metrics_traces_and_figure(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_dir = tmp_path / "out"
+
+    assert main(["sampling-delay", "--output-dir", str(output_dir)]) == 0
+
+    metrics_path = output_dir / "sampling_delay_metrics.csv"
+    traces_path = output_dir / "sampling_delay_traces.csv"
+    png_path = output_dir / "sampling_delay.png"
+    assert metrics_path.is_file()
+    assert traces_path.is_file()
+    assert png_path.is_file()
+    assert png_path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    assert png_path.stat().st_size > 10_000
+
+    with metrics_path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 10
+    assert [row["case"] for row in rows] == [
+        "ts_0.01_delay_0",
+        "ts_0.02_delay_0",
+        "ts_0.025_delay_0",
+        "ts_0.05_delay_0",
+        "ts_0.1_delay_0",
+        "ts_0.01_delay_1",
+        "ts_0.02_delay_1",
+        "ts_0.025_delay_1",
+        "ts_0.05_delay_1",
+        "ts_0.1_delay_1",
+    ]
+    by_case = {row["case"]: row for row in rows}
+    assert by_case["ts_0.01_delay_0"]["settling_time_s"] == "0.310326"
+    assert by_case["ts_0.01_delay_1"]["settling_time_s"] == "0.330906"
+    assert by_case["ts_0.02_delay_0"]["settling_time_s"] == "0.380944"
+    # 修复后持续振荡的 Ts=0.02、一拍延迟案例不再误报 7.992 s。
+    assert by_case["ts_0.02_delay_1"]["settling_time_s"] == ""
+    assert by_case["ts_0.02_delay_1"]["tail_peak_to_peak_rad_s"] == "31.412723"
+    assert by_case["ts_0.1_delay_1"]["tail_peak_to_peak_rad_s"] == "223.286769"
+
+    with traces_path.open(encoding="utf-8", newline="") as handle:
+        traces = list(csv.DictReader(handle))
+    assert len(traces) == 3530
+    delayed_row = next(
+        row
+        for row in traces
+        if row["case"] == "ts_0.02_delay_1" and row["time_s"] == "0.020000"
+    )
+    assert float(delayed_row["speed_rad_s"]) > 1.0
+    assert float(delayed_row["measurement_rad_s"]) == 0.0
+
+    out = capsys.readouterr().out
+    assert (
+        "Sampling period / measurement delay: r = 120 rad/s, Kp=1, Ki=5, Kd=0.002, "
+        "u_limit = ±12 V, anti-windup = on, duration = 8 s"
+    ) in out
+    assert re.search(
+        r"^\s*0\.01\s+0\s+0\.0\s+0\.137\s+0\.00\s+0\.310\s+0\.000\s+0\.00\s+0\.0\s+0\.15$",
+        out,
+        re.MULTILINE,
+    )
+    assert re.search(
+        r"^\s*0\.02\s+1\s+20\.0\s+0\.137\s+4\.75\s+n/a\s+9\.821\s+8\.18\s+31\.4\s+4\.08$",
+        out,
+        re.MULTILINE,
+    )
+    assert re.search(
+        r"^\s*0\.1\s+1\s+100\.0\s+0\.139\s+50\.06\s+n/a\s+37\.511\s+31\.26\s+223\.3\s+7\.40$",
+        out,
+        re.MULTILINE,
+    )
+    assert "Note: n/a = not inside and staying in the ±2% band" in out
+    assert "delay_steps = 1 means the controller reads the previous sample" in out
+    assert "Saved:" in out
+
+
+def test_sampling_delay_command_supports_custom_grid_and_rejects_bad_grid(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_dir = tmp_path / "custom"
+    assert (
+        main(
+            [
+                "sampling-delay",
+                "--periods",
+                "0.01,0.02",
+                "--delay-steps",
+                "0",
+                "--duration",
+                "0.2",
+                "--output-dir",
+                str(output_dir),
+            ]
+        )
+        == 0
+    )
+    with (output_dir / "sampling_delay_metrics.csv").open(
+        encoding="utf-8", newline=""
+    ) as handle:
+        rows = list(csv.DictReader(handle))
+    assert [row["case"] for row in rows] == ["ts_0.01_delay_0", "ts_0.02_delay_0"]
+    assert {row["duration_s"] for row in rows} == {"0.2"}
+    assert (output_dir / "sampling_delay.png").stat().st_size > 10_000
+    out = capsys.readouterr().out
+    assert "duration = 0.2 s" in out
+    assert "delay_ms" in out
+
+    bad_cases = [
+        (["--periods", "0.01,abc"], "periods"),
+        (["--delay-steps", "0,-1"], "delay_steps"),
+        (["--periods", "0.03"], "整数倍"),
+    ]
+    for index, (flags, needle) in enumerate(bad_cases):
+        bad_dir = tmp_path / f"bad-{index}"
+        with pytest.raises(SystemExit) as exc_info:
+            main(["sampling-delay", *flags, "--output-dir", str(bad_dir)])
+        assert exc_info.value.code == 2
+        assert needle in capsys.readouterr().err
+        assert not bad_dir.exists()

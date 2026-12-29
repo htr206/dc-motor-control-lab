@@ -1,4 +1,4 @@
-"""可复现的实验：开环阶跃、P/PI/PID 对比、限幅/anti-windup 对照与负载扰动。
+"""可复现的实验：开环阶跃、P/PI/PID 对比、限幅/anti-windup、负载扰动与数字实现。
 
 所有实验都输出带单位的 CSV，并在 :mod:`dc_motor_lab.plotting` 中生成对应图。
 """
@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import math
+import numbers
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -21,6 +22,7 @@ from .metrics import (
     StepMetrics,
     compute_disturbance_metrics,
     compute_step_metrics,
+    tail_peak_to_peak,
 )
 from .model import (
     NOMINAL_MOTOR,
@@ -551,6 +553,224 @@ def write_load_disturbance_traces_csv(
                         f"{result.voltage[k]:.6f}",
                         f"{result.voltage_unsaturated[k]:.6f}",
                         f"{result.load_torque[k]:.6f}",
+                    ]
+                )
+    return path
+
+
+# ---------------------------------------------------------------------------
+# W5：数字实现——采样周期与一拍测量延迟
+# ---------------------------------------------------------------------------
+
+# 同一组数值整定增益（Kp=1、Ki=5、Kd=0.002）下比较不同采样周期。
+# 每个案例的 PIDController 使用该案例的 dt；没有按 Ts 重新整定。
+# 8 s 是下面所有 Ts 的整数倍，指标统一在完整 8 s 记录上计算。
+SAMPLING_DELAY_PERIODS: tuple[float, ...] = (0.01, 0.02, 0.025, 0.05, 0.1)
+SAMPLING_DELAY_STEPS: tuple[int, ...] = (0, 1)
+SAMPLING_DELAY_DURATION: float = 8.0
+
+
+def sampling_delay_case_key(
+    sampling_period_s: float,
+    measurement_delay_steps: int,
+) -> str:
+    """采样/延迟案例的稳定标识，例如 ``ts_0.01_delay_1``。"""
+    return f"ts_{sampling_period_s:g}_delay_{measurement_delay_steps}"
+
+
+def simulate_sampling_delay_comparison(
+    *,
+    setpoint: float = 120.0,
+    duration: float = SAMPLING_DELAY_DURATION,
+    sampling_periods: tuple[float, ...] = SAMPLING_DELAY_PERIODS,
+    delay_steps: tuple[int, ...] = SAMPLING_DELAY_STEPS,
+    kp: float = 1.0,
+    ki: float = 5.0,
+    kd: float = 0.002,
+) -> dict[str, ClosedLoopResult]:
+    """在相同 PID 增益、±12 V 限幅和 anti-windup 开启下比较采样周期与测量延迟。
+
+    默认网格为 ``Ts ∈ {0.01, 0.02, 0.025, 0.05, 0.1} s``、
+    ``delay ∈ {0, 1}`` 拍，共 10 个案例，全部运行 8 s，初始转速为 0。
+    ``delay_steps=d`` 表示第 k 拍控制器读取 ``speed[max(0, k-d)]``，因此
+    “一拍延迟”的实际时长等于该案例的 Ts；默认 ``d=0`` 时即 W2–W4 的
+    逐拍闭环模型。
+
+    返回顺序为先 ``d=0`` 的全部 Ts，再 ``d=1`` 的全部 Ts（按传入顺序）。
+    所有案例共用同一组 ``kp/ki/kd``；``duration`` 必须是每个 Ts 的整数倍。
+    """
+    periods = tuple(float(dt) for dt in sampling_periods)
+    if not periods:
+        raise ValueError("sampling_periods 不能为空")
+    if len(set(periods)) != len(periods):
+        raise ValueError("sampling_periods 不能包含重复值")
+
+    duration = float(duration)
+    if not math.isfinite(duration) or duration <= 0.0:
+        raise ValueError(f"duration 必须是有限的正数，收到 {duration!r}")
+    for dt in periods:
+        if not math.isfinite(dt) or dt <= 0.0:
+            raise ValueError(f"sampling_periods 必须由有限正数组成，收到 {dt!r}")
+        steps = int(round(duration / dt))
+        if steps < 1 or abs(steps * dt - duration) > 1e-9 * max(1.0, duration):
+            raise ValueError(
+                f"duration={duration:g} s 必须是每个采样周期的整数倍；"
+                f"Ts={dt:g} s 不满足（请选公共的整倍数时长）"
+            )
+
+    delays: list[int] = []
+    for value in delay_steps:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, numbers.Integral)
+            or int(value) < 0
+        ):
+            raise ValueError(
+                f"delay_steps 必须由非负整数组成，收到 {value!r}"
+            )
+        delays.append(int(value))
+    if not delays:
+        raise ValueError("delay_steps 不能为空")
+    if len(set(delays)) != len(delays):
+        raise ValueError("delay_steps 不能包含重复值")
+
+    results: dict[str, ClosedLoopResult] = {}
+    for delay in delays:
+        for dt in periods:
+            controller = PIDController(
+                kp=kp,
+                ki=ki,
+                kd=kd,
+                dt=dt,
+                output_limit=12.0,
+                anti_windup=True,
+            )
+            key = sampling_delay_case_key(dt, delay)
+            results[key] = simulate_closed_loop(
+                controller,
+                setpoint=setpoint,
+                duration=duration,
+                measurement_delay_steps=delay,
+            )
+    return results
+
+
+def write_sampling_delay_metrics_csv(
+    results: Mapping[str, ClosedLoopResult],
+    path: str | Path,
+) -> Path:
+    """写出采样/延迟案例的指标；未在 ±2% 带内稳定的调节时间留空。
+
+    ``tail_peak_to_peak_rad_s`` 是完整记录最后 10% 的峰峰值：持续振荡的
+    案例即使均值偶然接近给定值，这个值也会很大；应与稳态误差、
+    ``settling_time_s`` 一起判读。
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = [
+        "case",
+        "kp",
+        "ki",
+        "kd",
+        "ts_s",
+        "measurement_delay_steps",
+        "measurement_delay_s",
+        "setpoint_rad_s",
+        "duration_s",
+        "voltage_limit_V",
+        "anti_windup",
+        "rise_time_s",
+        "overshoot_percent",
+        "settling_time_s",
+        "steady_state_error_rad_s",
+        "steady_state_error_percent",
+        "tail_peak_to_peak_rad_s",
+        "peak_speed_rad_s",
+        "min_speed_rad_s",
+        "peak_applied_voltage_V",
+        "saturated_time_s",
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for key, result in results.items():
+            metrics: StepMetrics = compute_step_metrics(
+                result.t, result.speed, result.setpoint
+            )
+            controller = result.controller
+            writer.writerow(
+                {
+                    "case": key,
+                    "kp": f"{controller.kp:g}",
+                    "ki": f"{controller.ki:g}",
+                    "kd": f"{controller.kd:g}",
+                    "ts_s": f"{result.dt:g}",
+                    "measurement_delay_steps": str(result.measurement_delay_steps),
+                    "measurement_delay_s": f"{result.dt * result.measurement_delay_steps:g}",
+                    "setpoint_rad_s": f"{result.setpoint:g}",
+                    "duration_s": f"{result.t[-1]:g}",
+                    "voltage_limit_V": (
+                        "" if controller.output_limit is None else f"{controller.output_limit:g}"
+                    ),
+                    "anti_windup": str(bool(controller.anti_windup)),
+                    "rise_time_s": _format_metric(metrics.rise_time_s),
+                    "overshoot_percent": f"{metrics.overshoot_percent:.6f}",
+                    "settling_time_s": _format_metric(metrics.settling_time_s),
+                    "steady_state_error_rad_s": f"{metrics.steady_state_error_rad_s:.6f}",
+                    "steady_state_error_percent": f"{metrics.steady_state_error_percent:.6f}",
+                    "tail_peak_to_peak_rad_s": f"{tail_peak_to_peak(result.speed):.6f}",
+                    "peak_speed_rad_s": f"{float(np.max(result.speed)):.6f}",
+                    "min_speed_rad_s": f"{float(np.min(result.speed)):.6f}",
+                    "peak_applied_voltage_V": f"{float(np.max(np.abs(result.voltage))):.6f}",
+                    "saturated_time_s": f"{saturated_time_s(result):.6f}",
+                }
+            )
+    return path
+
+
+def write_sampling_delay_traces_csv(
+    results: Mapping[str, ClosedLoopResult],
+    path: str | Path,
+) -> Path:
+    """把采样/延迟实验的长轨迹写成 CSV，并记录控制器实际读取的测量值。
+
+    ``measurement_rad_s`` 是产生该拍 ``voltage_V`` 时控制器读取的转速；
+    延迟案例中它落后于 ``speed_rad_s``，可直接核对延迟语义；末尾样本与
+    电压一样复制前一控制区间。
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = [
+        "case",
+        "ts_s",
+        "measurement_delay_steps",
+        "time_s",
+        "setpoint_rad_s",
+        "speed_rad_s",
+        "speed_rpm",
+        "measurement_rad_s",
+        "voltage_V",
+        "voltage_unsaturated_V",
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        for key, result in results.items():
+            measurement = result.measurement
+            speed_rpm = result.speed_rpm
+            for k in range(result.t.size):
+                writer.writerow(
+                    [
+                        key,
+                        f"{result.dt:g}",
+                        str(result.measurement_delay_steps),
+                        f"{result.t[k]:.6f}",
+                        f"{result.setpoint:.6f}",
+                        f"{result.speed[k]:.10f}",
+                        f"{speed_rpm[k]:.6f}",
+                        f"{measurement[k]:.10f}",
+                        f"{result.voltage[k]:.6f}",
+                        f"{result.voltage_unsaturated[k]:.6f}",
                     ]
                 )
     return path
