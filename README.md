@@ -2,7 +2,7 @@
 
 用 Python 把自动控制原理中的建模、PID 和时域指标，做成一个可运行、可复现、能讲清楚的实验项目。
 
-> 项目状态：学习进行中（2026-12-29）。第 1 周里程碑 [`v0.1.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.1.0) 已发布；W2/W3 里程碑 [`v0.2.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.2.0) 已发布：离散 PID 闭环、自动时域指标和 P/PI/PID 对比已实现并通过测试。**已完成**：环境与骨架、一阶电机模型、精确 ZOH 离散、开环阶跃图与 CSV、离散 PID 与闭环仿真、限幅/anti-windup 核心、自动时域指标、P/PI/PID 对比图与表、113 项 pytest 测试。**尚未完成**：限幅/anti-windup 正式对照图、负载扰动实验、采样/参数摄动实验、GitHub Actions、`docs/report.md` 和 `v1.0.0` Release。下面未勾选的“计划做”条目都还没有实现。
+> 项目状态：学习进行中（2026-12-29）。第 1 周里程碑 [`v0.1.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.1.0) 已发布；W2/W3 里程碑 [`v0.2.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.2.0) 已发布：离散 PID 闭环、自动时域指标和 P/PI/PID 对比已实现并通过测试；W4 里程碑 [`v0.4.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.4.0) 已发布：电压限幅/anti-windup 对照、负载扰动恢复与 123 项本地测试已就绪。**已完成**：环境与骨架、一阶电机模型、精确 ZOH 离散、开环阶跃图与 CSV、离散 PID 与闭环仿真、自动时域指标、P/PI/PID 对比图与表、限幅/anti-windup 正式对照图与表、负载扰动恢复实验、123 项 pytest 测试。**尚未完成**：采样/参数摄动实验、GitHub Actions、`docs/report.md` 和 `v1.0.0` Release。下面未勾选的“计划做”条目都还没有实现。
 
 ## 问题定义
 
@@ -55,9 +55,43 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 | PID | 1.0 | 5.0 | 0.002 | 0.137 | 0.00 | 0.310 | 0.000 | 0.00 |
 
 - **P 的稳态误差不是“调参没调好”**：`y = K·Kp·(r - y)` 给出 `120 × 20/21 = 114.286 rad/s`；它始终没进入 ±2% 带，所以调节时间写 `n/a`。
-- **积分消除恒定误差**：PI/PID 的尾部误差约 0；积分饱和的风险由 anti-windup 处理（核心与单元测试已实现，正式对照图在 W4 补上）。
+- **积分消除恒定误差**：PI/PID 的尾部误差约 0；积分饱和的风险由 anti-windup 处理，正式对照见下面的 W4 小节与 [docs/engineering.md](docs/engineering.md)。
 - **本对象上 D 的收益有限**：`Kd = 0.002` 只把调节时间从 0.336 s 缩短到 0.310 s（约 8%），曲线几乎重合。对一阶、无噪声、无延迟的理想对象，不能把 PID 说成全面胜出；微分对噪声的敏感性留待采样/噪声实验展示。
 - 默认 PID 的转速与电压轨迹见 [results/closed_loop_step.png](results/closed_loop_step.png)；原始数据由 `closed-loop` / `compare-controllers` 命令生成到 `results/`。实现、指标定义、整定依据与更多局限见 [docs/controller.md](docs/controller.md)。
+
+### 已完成：电压限幅与 anti-windup 对照
+
+条件：`r = 120 rad/s`、`Ts = 0.01 s`、PID 增益 `Kp = 1`、`Ki = 5`、`Kd = 0.002`，仿真 4 s。三个案例只在限幅/anti-windup 上不同：无限幅参考、`±12 V` 限幅关 AW、`±12 V` 限幅开 AW。**无限幅参考首拍需要 126 V，只是理想对照，不是真实电机条件。**
+
+![电压限幅与 anti-windup 对照](results/saturation_antiwindup.png)
+
+| 案例 | 限幅 / AW | 上升时间 (s) | 超调 (%) | 调节时间 (s) | 峰值需求 / 施加 (V) | 饱和时长 (s) |
+|---|---|---:|---:|---:|---:|---:|
+| `unlimited`（理想参考） | 无 / n/a | 0.023 | 1.51 | 0.030 | 126.0 / 126.0 | 0.000 |
+| `limited_no_aw` | ±12 V / 关 | 0.137 | 27.64 | 0.798 | 126.0 / 12.0 | 0.250 |
+| `limited_aw` | ±12 V / 开 | 0.137 | 0.00 | 0.310 | 120.0 / 12.0 | 0.150 |
+
+- **限幅先改变动态，AW 再修正积分**：无限幅参考上升只需 0.023 s；限幅到 12 V 后两例上升时间都是 0.137 s（都靠 12 V 升速）。关 AW 时积分在饱和期间继续累积，转速峰值冲高到 153.2 rad/s（超调 27.64%），0.798 s 才回到 ±2% 带；开 AW 后同一限幅下超调为 0，峰值 120.0 rad/s，调节时间 0.310 s。
+- **0.20 s 的机制证据**：关 AW 时转速已达 132.16 rad/s（超过给定 120），限幅前需求仍有 34.88 V，实际仍被顶在 12 V；开 AW 时转速 115.77 rad/s，需求已降到 6.09 V，早已退出饱和。关/开 AW 的饱和时长分别为 0.250 s / 0.150 s（25 / 15 个 10 ms 样本）。
+- **不是“AW 比无限幅更好”**：AW 只是在 12 V 限制下把响应从严重超调拉回无超调；0.310 s 的调节时间仍远大于无限幅参考的 0.030 s，这是执行器限幅的代价。三种案例的尾部稳态误差都约 0。
+- 完整条件、机制解释、指标口径与复现见 [docs/engineering.md](docs/engineering.md)；数据见 `results/saturation_antiwindup_metrics.csv`，命令为 `python -m dc_motor_lab anti-windup`。
+
+### 已完成：负载扰动下的恢复（P/PI/PID）
+
+条件：`r = 120 rad/s`、`Ts = 0.01 s`、仿真 5 s、`±12 V` 限幅、anti-windup 开启；在 `t = 2.0 s` 起施加 `+0.4 N·m` 并保持到结束。P、PI、PID 沿用上面的基线增益。尾部稳态误差取 4.5–5.0 s 的均值。
+
+![负载阶跃下的 P/PI/PID 恢复对比](results/load_disturbance.png)
+
+| 控制器 | 最大跌落 (rad/s) | 最大跌落 (%) | 恢复时间 (s) | 尾部稳态误差 (rad/s) | 尾部稳态误差 (%) |
+|---|---:|---:|---:|---:|---:|
+| P | 9.524 | 7.94 | n/a | 9.524 | 7.94 |
+| PI | 3.568 | 2.97 | 0.108 | 0.000 | 0.00 |
+| PID | 3.446 | 2.87 | 0.112 | 0.000 | 0.00 |
+
+- **最大跌落按 `r − 扰动后最低转速` 定义，包含 P 原有的误差**：P 在扰动前稳态就是 114.286 rad/s（少 5.714 rad/s，4.76%）；负载让它再跌 3.810 rad/s 到 110.476 rad/s。P 没有积分，无法消除恒值负载误差，所以恢复时间 `n/a`、尾部误差 7.94%；不能把 9.524 rad/s 全归因于这次扰动。
+- **PI/PID 消除稳态误差**：二者把电压从约 6 V 抬到约 10 V，使 `20×10 − 200×0.4 = 120 rad/s`；最大跌落约 3.57 / 3.45 rad/s，均在约 0.11 s 内回到 ±2% 带。负载窗口内峰值施加电压约 10.04 V，低于 12 V；启动段的饱和不在图中窗口内。
+- **D 的收益有限，不写成全面胜出**：同一 Kp、Ki 下加 `Kd = 0.002`，最大跌落只少 0.122 rad/s（约 3.4%），恢复时间反而慢 3.4 ms（0.108 → 0.112 s）。PI 与 PID 曲线几乎重合。
+- 0.4 N·m 的稳态所需电压为 `(120 + 80)/20 = 10 V`，留有 2 V 限幅裕量；它是教学用扰动幅值，不是稳定性边界。完整推导、0.6 N·m 的探索性观察与局限见 [docs/engineering.md](docs/engineering.md)；数据见 `results/load_disturbance_metrics.csv`、`results/load_disturbance_traces.csv`，命令为 `python -m dc_motor_lab load-disturbance`。
 
 ## 范围与非目标
 
@@ -65,11 +99,11 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 
 - [x] 一阶直流电机模型：参数文档、精确 ZOH 离散、开环阶跃验证（终值、63.2% 时刻）与图/CSV。
 - [x] 离散 PID：P / PI / PID 对比；微分作用放在测量值上，避免给定突变时产生微分冲击。
-- [ ] 电压限幅，以及开启 / 关闭抗积分饱和（anti-windup）的对比。
-- [ ] 负载转矩扰动实验与恢复性能评价。
+- [x] 电压限幅，以及开启 / 关闭抗积分饱和（anti-windup）的对比。
+- [x] 负载转矩扰动实验与恢复性能评价。
 - [x] 自动计算上升时间、超调量、调节时间、稳态误差、扰动恢复时间，并用测试验证算法。
-- [ ] 至少 5 组可复现图或表：开环阶跃、P/PI/PID 对比、限幅与 anti-windup 前后、负载扰动、采样周期或参数摄动（二选一）。
-- [ ] `pytest` 自动化测试和 GitHub Actions CI。
+- [ ] 至少 5 组可复现图或表：开环阶跃、P/PI/PID 对比、限幅与 anti-windup 前后、负载扰动（已有 4 组），再加采样周期或参数摄动（二选一）这一组。
+- [ ] `pytest` 自动化测试（本地 123 项通过）和 GitHub Actions CI（当前 `gh` token 缺 `workflow` scope，尚未配置/验证远端 CI）。
 - [ ] README、`docs/report.md`、`v1.0.0` Release 与可复现说明。
 
 ### 明确不做（v1.0 之前）
@@ -104,12 +138,14 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 - 开环实验命令 `python -m dc_motor_lab open-loop`，以及它生成的 `results/open_loop_step.png`、`results/open_loop_step.csv`。
 - 离散 PID 控制器（位置式、微分作用在测量值、对称输出限幅、条件积分 anti-windup）、精确 ZOH 闭环仿真和自动时域指标（`control.py`、`closed_loop.py`、`metrics.py`）。
 - 闭环命令 `python -m dc_motor_lab closed-loop` 和 P/PI/PID 对比命令 `python -m dc_motor_lab compare-controllers`，以及 `results/closed_loop_step.png/.csv`、`results/controller_step_comparison.png`、`results/controller_step_metrics.csv`。
+- 限幅/anti-windup 对照命令 `python -m dc_motor_lab anti-windup` 与负载扰动命令 `python -m dc_motor_lab load-disturbance`，以及 `results/saturation_antiwindup.png/.csv`、`results/load_disturbance.png`、`results/load_disturbance_metrics.csv`、`results/load_disturbance_traces.csv`。
 - 模型推导、假设与参数来源：[docs/model.md](docs/model.md)。
 - 控制实现、指标定义、整定依据与 P/PI/PID 结果讨论：[docs/controller.md](docs/controller.md)。
-- 113 项 pytest 测试，覆盖模型、开环/闭环实验、控制器、指标、CSV 和命令行；全部通过。
-- 第 1 周的建模 Issue `#1`、范围文档 Issue `#2`，以及 W2/W3 的闭环 Issue `#4`。
+- 工程约束实验（限幅/AW 对照、负载扰动恢复）、机制解释、复现与局限：[docs/engineering.md](docs/engineering.md)。
+- 123 项 pytest 测试，覆盖模型、开环/闭环实验、控制器、指标、CSV、W4 限幅/负载实验和命令行；本地全部通过。
+- 第 1 周的建模 Issue `#1`、范围文档 Issue `#2`，W2/W3 的闭环 Issue `#4`，以及 W4 的限幅/负载 Issue `#6`。
 
-**还没有**：限幅/anti-windup 的正式对照图与结论、负载扰动实验、采样/参数摄动实验、GitHub Actions、`docs/report.md` 和 `v1.0.0` Release。上面“计划做”中未勾选的条目都还没有完成。
+**还没有**：采样/参数摄动实验、GitHub Actions、`docs/report.md` 和 `v1.0.0` Release。上面“计划做”中未勾选的条目都还没有完成。
 
 ## 技术栈
 
@@ -141,6 +177,18 @@ Python 3.13 · NumPy · Matplotlib · pytest · Git / GitHub
 .\.venv\Scripts\python.exe -m dc_motor_lab compare-controllers
 ```
 
+重跑限幅/anti-windup 对照（`results/saturation_antiwindup.png` 与 `saturation_antiwindup_metrics.csv`）：
+
+```powershell
+.\.venv\Scripts\python.exe -m dc_motor_lab anti-windup
+```
+
+重跑负载扰动实验（`results/load_disturbance.png`、`load_disturbance_metrics.csv` 与 `load_disturbance_traces.csv`）：
+
+```powershell
+.\.venv\Scripts\python.exe -m dc_motor_lab load-disturbance
+```
+
 运行全部测试：
 
 ```powershell
@@ -150,7 +198,7 @@ Python 3.13 · NumPy · Matplotlib · pytest · Git / GitHub
 版本输出应为：
 
 ```text
-dc-motor-control-lab 0.2.0
+dc-motor-control-lab 0.4.0
 ```
 
 ## 说明
@@ -158,4 +206,5 @@ dc-motor-control-lab 0.2.0
 - 本项目是个人自学仿真项目，不含硬件实测。
 - 电机参数明确标为教学用标称参数，不冒充实测数据；来源和假设见 [docs/model.md](docs/model.md)。
 - 离散 PID、指标定义、整定依据与局限见 [docs/controller.md](docs/controller.md)。
+- 限幅/anti-windup 与负载扰动实验的条件、机制解释与局限见 [docs/engineering.md](docs/engineering.md)。
 - 后续实验结果会由仓库中的脚本生成，不手工编造数值。

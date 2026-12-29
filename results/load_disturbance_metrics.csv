@@ -1,0 +1,4 @@
+controller,kp,ki,kd,ts_s,setpoint_rad_s,voltage_limit_V,anti_windup,load_step_time_s,load_step_torque_Nm,max_drop_rad_s,max_drop_percent,recovery_time_s,steady_state_error_rad_s,steady_state_error_percent
+P,1,0,0,0.01,120,12,True,2,0.4,9.523810,7.936508,,9.523809524,7.936507937
+PI,1,5,0,0.01,120,12,True,2,0.4,3.568337,2.973614,0.108272,0.000003522,0.000002935
+PID,1,5,0.002,0.01,120,12,True,2,0.4,3.446390,2.871992,0.111712,0.000003100,0.000002584
