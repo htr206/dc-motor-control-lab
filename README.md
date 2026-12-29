@@ -2,7 +2,29 @@
 
 用 Python 把自动控制原理中的建模、PID 和时域指标，做成一个可运行、可复现、能讲清楚的实验项目。
 
-> 项目状态：学习进行中（2026-12-29）。第 1 周里程碑 [`v0.1.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.1.0) 已发布；W2/W3 里程碑 [`v0.2.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.2.0) 已发布：离散 PID 闭环、自动时域指标和 P/PI/PID 对比已实现并通过测试；W4 里程碑 [`v0.4.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.4.0) 已发布：电压限幅/anti-windup 对照、负载扰动恢复与 123 项本地测试已就绪；W5 里程碑 [`v0.5.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.5.0) 已发布：采样周期与一拍测量延迟对照、尾窗峰峰值诊断、调节时间双样本口径（Issue #9）与 154 项本地测试；W6 里程碑 [`v0.9.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.9.0) 已发布：K/τ 参数摄动 45 点网格、固定增益下的鲁棒性边界与 2 拍振荡/抽样别名诊断、`parameter-sweep` 命令与 **179 项本地测试**。**已完成**：环境与骨架、一阶电机模型、精确 ZOH 离散、开环阶跃图与 CSV、离散 PID 与闭环仿真、自动时域指标、P/PI/PID 对比图与表、限幅/anti-windup 正式对照图与表、负载扰动恢复实验、采样周期/一拍延迟实验、调节时间指标修复、K/τ 参数摄动（W6）与 179 项本地 pytest 测试。**尚未完成**：测量噪声/编码器量化、GitHub Actions（`workflow` scope 未获授权，远端 CI 未配置/验证）、`docs/report.md` 和 `v1.0.0` Release。下面未勾选的“计划做”条目都还没有实现。
+> **当前版本：v1.0.0-rc.1 预发布候选版（2026-12-29，PEP 440 `1.0.0rc1`）** · [Release Notes](https://github.com/htr206/dc-motor-control-lab/releases/tag/v1.0.0-rc.1) · [完整作品报告](docs/report.md) · [MIT LICENSE](LICENSE)
+>
+> **已完成 W1–W7**：一阶模型与精确 ZOH 离散、开环阶跃、离散 PID 与 P/PI/PID 对比、自动时域指标、电压限幅/anti-windup 对照、负载扰动、采样周期/一拍延迟、K/τ 参数摄动（W6）、测量噪声/编码器量化与 D 噪声敏感性（W7，24 个 case）。**269 项本地 pytest 测试通过**；一条 `reproduce` 命令可重新生成全部 **23 个结果文件**并写出 `SHA256SUMS.txt`，`reproduce --verify` 先核对现有结果、再在临时目录重跑比对。历史里程碑 [`v0.1.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.1.0)、[`v0.2.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.2.0)、[`v0.4.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.4.0)、[`v0.5.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.5.0)、[`v0.9.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.9.0) 均已发布。
+>
+> **尚未完成（W8）**：干净 clone/新环境验收、GitHub Actions CI（`workflow` scope 未获授权，Issue #8 保持打开，**CI 尚未运行**）、正式 `v1.0.0`、3 分钟讲解与面试追问准备。本仓库不声称 CI 通过，也没有把候选版写成正式 v1.0.0。
+
+## 3 分钟看懂这个项目
+
+**问题**：电枢电压被限制在 ±12 V、还有负载扰动时，怎样用离散 PID 让直流电机转速较快、平稳地跟踪阶跃给定？PID 的每一项到底带来了什么代价？
+
+**方法**：一阶直流电机模型（`K = 20`、`τ = 0.25 s`，教学用标称参数）+ 精确 ZOH 离散 + 位置式离散 PID（微分作用在测量值上，带输出限幅与条件积分 anti-windup）。所有实验固定参数、明确种子、保留失败点，结果由脚本生成而不是手工填写。
+
+**证据**：8 个实验族、23 个结果文件、6 组以上图/表；一条 `reproduce` 可全部重跑，`reproduce --verify` 用 SHA-256 检查结果；269 项本地测试。完整叙述见 [docs/report.md](docs/report.md)，逐周细节见 `docs/` 的专题文档。
+
+**五条最值得记住的结果**：
+
+1. **积分不可少，D 的收益有限**：P 因结构原因有 5.714 rad/s（4.76%）稳态误差；PI/PID 把 SSE 降到 0。但无噪声标称下 PID 的调节时间 0.310 s 只比 PI 的 0.336 s 快约 7.6%，不能把 PID 说成全面胜出。
+2. **限幅先改变动态，anti-windup 再修正积分**：无限幅参考首拍需要 126 V（只是理想对照）。同样 ±12 V 下，关 AW 超调 27.64%、0.798 s 才进带；开 AW 超调 0%、0.310 s。但 AW 不能消除限幅代价：无限幅参考的 0.030 s 仍远快于 0.310 s。
+3. **“n/a”不等于“发散”，一个指标会漏判**：`Ts = 0.025 s` 无延迟时超调只有 0.84%，却已持续振荡（尾窗 p-p 14.0 rad/s、调节 `n/a`）；`Ts = 0.01 s` 加一拍 10 ms 延迟仍可稳（0.331 s），而 `Ts = 0.02 s` 加一拍 20 ms 延迟 8 s 内无法稳定。必须同时看调节时间、尾窗峰峰值与 SSE。
+4. **固定增益的鲁棒边界是 K 与 τ 的交互**：45 个 K/τ 点中 32 个判稳、13 个 `n/a`。`K = 8` 是 12 V 下转速只能到 96 rad/s 的**电压不可达**，尾窗很平稳却 SSE = 24 rad/s；高 K/小 τ（如 `K = 40, τ = 0.125`）则是多拍离散振荡。`K = 20, τ = 0.125` 的 2 拍交替若每 0.1 s 抽样会全部看起来“约 120”，说明必须看完整 0.01 s 记录。
+5. **测量不干净时，D 会放大高频抖动，调节时间也变得脆弱**：σ = 0.25–1 rad/s 时 PID 的尾窗转速 std 约比 PI 高 20%、Δu RMS 约高 53%。σ = 1 时两者都 30/30 判稳，但调节时间均值从约 0.34/0.31 s 跳到 5.621/7.009 s——这是“最后一次离开 ±2% 带”的指标被随机尖峰主导，**不是出现了新的慢模态**。128 counts 的 PID 调节时间 7.971 s、64 counts 两者 `n/a` 是单次确定性结果，不能当统计平均，也不能称为严格极限环。
+
+**局限（先看这里）**：全部是数值仿真，不是硬件实测；参数是教学用标称值；W4–W7 固定同一组增益，没有重新整定；记录 8 s（W4 部分 4/5 s）；W7 噪声只有 30 个固定种子、量化只有单次运行；没有 D 滤波/观测器。**CI 未运行、干净 clone 尚未验收、正式 v1.0.0 未发布（W8）**——详见 [docs/report.md](docs/report.md) 第 7、9 节。
 
 ## 问题定义
 
@@ -157,9 +179,46 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 - **探索性关 D / 关 AW（不进入正式 45 案例，也不是调参建议）**：`--kd 0` 后 `K=20, τ=0.125`（0.256 s）与 `K=40, τ=0.25`（0.107 s）都稳定，但最严重的 `K=40, τ=0.125` 仍 `n/a`、超调 14.31%、尾窗 p-p 53.90 rad/s；标称还从 0.310 s 变慢到 0.336 s。关 AW（D 仍开）时三个案例的振荡仍在，但均值回到接近 120、SSE 从 4.94/7.44/6.44 降到约 0.06/0.09/0.12 rad/s——**SSE 小并不等于稳定，AW 改变的是振荡的中心/不对称性**。
 - **结论边界**：固定增益、一阶理想模型、无噪声/量化/执行器延迟/负载、8 s 有限窗、45 个网格点；没有解析稳定性证明，2 拍周期只是离散轨迹的观察，不称“严格极限环”或“线性不稳定”。完整 45 行表、机制、探索性对照、复现选项与局限见 [docs/robustness.md](docs/robustness.md)；原始数据见 [`results/parameter_sweep_metrics.csv`](results/parameter_sweep_metrics.csv)（25 列 × 45 行）与 [`results/parameter_sweep_traces.csv`](results/parameter_sweep_traces.csv)（9 列 × 36,045 行）。
 
+### 已完成：测量噪声、编码器量化与 D 的噪声敏感性（W7）
+
+条件：`r = 120 rad/s`、`Ts = 0.01 s`、8 s、`±12 V`、anti-windup 开、无测量延迟、空载；PI/PID 固定 `Kp = 1`、`Ki = 5`，仅 PID `Kd = 0.002` 非零，**不针对传感器条件重新整定**。控制器读到的 `measurement` 才带噪声/量化，真实 `speed` 不直接加噪；噪声先加、量化后做。正式网格共 **24 个 case**：12 个噪声（6 档 σ × 2 控制器 × 30 个固定种子配对重复）+ 12 个量化（6 档 counts × 2 控制器 × 单次确定性运行）。
+
+![测量噪声与编码器量化的尾窗抖动汇总](results/noise_quantization.png)
+
+![σ=1 与 128 counts/rev 的代表轨迹尾窗对比](results/noise_quantization_traces.png)
+
+**测量噪声**（σ 单位 rad/s；30 个种子 `20261229–20261258`；同一 σ 下 PI/PID 共用同一串噪声；尾窗 = 最后 10%）
+
+| σ | 尾窗真实转速 std PI/PID (rad/s) | 尾窗转速 p-p PI/PID (rad/s) | Δu RMS PI/PID (V) | 成功判稳 PI/PID | 成功样本调节均值 PI/PID (s) |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 0.000 / 0.000 | 0.000 / 0.000 | 0.000 / 0.000 | 30/30 / 30/30 | 0.336 / 0.310 |
+| 0.25 | 0.199 / 0.238 | 0.974 / 1.145 | 0.534 / 0.816 | 30/30 / 30/30 | 0.338 / 0.323 |
+| 0.5 | 0.399 / 0.477 | 1.948 / 2.290 | 1.068 / 1.633 | 30/30 / 30/30 | 0.360 / 0.358 |
+| 1 | 0.798 / 0.954 | 3.895 / 4.568 | 2.137 / 3.263 | 30/30 / 30/30 | 5.621 / 7.009 |
+| 2 | 1.591 / 1.847 | 7.777 / 8.827 | 4.245 / 6.171 | 24/30 / 20/30 | 7.928 / 7.958 |
+| 4 | 2.938 / 3.217 | 14.116 / 15.109 | 7.426 / 9.377 | 10/30 / 6/30 | 7.980 / 7.977 |
+
+**编码器量化**（无噪声、单次确定性运行；`Δω = 2π/(counts·Ts)`；没有重复，不能当统计平均）
+
+| counts/rev | Δω (rad/s) | 调节 PI/PID (s) | 尾窗转速 p-p PI/PID (rad/s) | 尾窗真实转速 std PI/PID (rad/s) | Δu RMS PI/PID (V) | 成功 PI/PID |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4096 | 0.153 | 0.336 / 0.307 | 0.125 / 0.149 | 0.036 / 0.045 | 0.117 / 0.153 | 1/1 / 1/1 |
+| 1024 | 0.614 | 0.333 / 0.330 | 0.498 / 0.595 | 0.146 / 0.189 | 0.584 / 0.795 | 1/1 / 1/1 |
+| 512 | 1.227 | 0.337 / 0.327 | 0.995 / 1.188 | 0.292 / 0.356 | 0.825 / 1.074 | 1/1 / 1/1 |
+| 256 | 2.454 | 0.317 / 0.441 | 1.977 / 2.375 | 0.572 / 0.634 | 1.132 / 1.474 | 1/1 / 1/1 |
+| 128 | 4.909 | 0.474 / 7.971 | 3.969 / 4.737 | 1.169 / 1.508 | 4.736 / 6.480 | 1/1 / 1/1 |
+| 64 | 9.817 | n/a / n/a | 8.007 / 9.547 | 2.330 / 2.823 | 6.702 / 8.842 | 0/1 / 0/1 |
+
+- **D 的噪声代价在很小噪声下就出现**：σ = 0.25–1 的三档里，PID 相对 PI 的尾窗真实转速 std 约高 19.6%、尾窗转速 p-p 约高 17–18%、尾窗施加电压 std 约高 42%、Δu RMS 约高 53%（σ = 1：2.137 → 3.263 V）。σ = 2/4 时倍率收窄（Δu RMS +45%/+26%），但 PID 的抖动仍高于 PI，成功判稳次数也更少（σ = 2：20/30 vs 24/30；σ = 4：6/30 vs 10/30）。
+- **σ = 1 的调节时间“暴涨”是指标现象，不是新慢模态**：PI/PID 都是 30/30 判稳，但成功样本的调节时间均值从约 0.34/0.31 s 变为 5.621/7.009 s。±2% 带半宽只有 2.4 rad/s，而 σ = 1 的尾窗转速 p-p 已达 3.90/4.57 rad/s；随机尖峰反复把真实转速推出带外，最后一次回来落在记录后段。不能把 5.6/7.0 s 解释为系统真的慢了 5–7 s；必须同时看成功率、尾窗分布与逐重复数据。
+- **量化越粗，抖动越大；D 放大量化台阶**：counts 从 4096 降到 64，PI 尾窗速度 p-p 从 0.125 增至 8.007 rad/s，PID 从 0.149 增至 9.547 rad/s；Δu RMS 从 PI 0.117 增至 6.702 V，PID 0.153 增至 8.842 V。所有 counts 档下，PID 的尾窗 p-p 约高 19–20%、Δu RMS 约高 30–37%。4096 counts 时几乎回到无噪声表现（0.336 / 0.307 s）。
+- **128/64 counts 单独读**：128 counts 的 PI 调节 0.474 s，PID 为 7.971 s（接近记录末端才最后一次满足进带条件），尾窗 p-p 3.969/4.737 rad/s、Δu RMS 4.736/6.480 V；64 counts 两者 `n_settled = 0/1`、调节 `n/a`，但尾窗 p-p 仍有 8.007/9.547 rad/s。它们是单条确定性轨迹，不是统计平均；`n/a` 只表示这 8 s 内没满足“最后一次进带并保持”的条件，不等于发散，也不能称为“严格极限环”。
+- **综合**：在本对象、固定增益与 8 s 条件下，D 的调节时间收益（无噪声约 7.6%）不足以抵消它在测量不干净时带来的尾窗转速/电压抖动与执行器逐拍变化；PI 是更稳健的默认选择。**这不是“PI 全面更优”**——换对象、重新整定、带滤波的 D 或观测器都可能改变权衡，均未在本实验验证。
+- 完整 24 行指标表、传感器模型、指标定义、方法学发现与局限见 [docs/sensor.md](docs/sensor.md)；数据见 `results/noise_quantization_metrics.csv`（24 行）、`results/noise_quantization_replicates.csv`（372 行）、`results/noise_quantization_traces.csv`（19,224 行）；命令为 `python -m dc_motor_lab noise-quantization`。
+
 ## 范围与非目标
 
-### v1.0 计划做
+### v1.0 计划做（W7 候选版状态）
 
 - [x] 一阶直流电机模型：参数文档、精确 ZOH 离散、开环阶跃验证（终值、63.2% 时刻）与图/CSV。
 - [x] 离散 PID：P / PI / PID 对比；微分作用放在测量值上，避免给定突变时产生微分冲击。
@@ -167,9 +226,12 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 - [x] 负载转矩扰动实验与恢复性能评价。
 - [x] 自动计算上升时间、超调量、调节时间、稳态误差、扰动恢复时间，并用测试验证算法。
 - [x] 至少 5 组可复现图或表：开环阶跃、P/PI/PID 对比（含默认 PID 轨迹）、限幅与 anti-windup 前后、负载扰动、采样周期与一拍测量延迟（W5）、K/τ 参数摄动（W6，2 张图；共 6 组）。
-- [x] `pytest` 自动化测试：本地 179 项全部通过（W6 后；其中 25 项为 W6 新增，154 项为 W5 后）。
+- [x] W7 测量噪声/编码器量化与 D 噪声敏感性实验：24 个 case、3 个 CSV（24 / 372 / 19,224 行）与 2 张图；模型默认关闭，W2–W6 行为与旧 18 个结果文件逐字节不变（W7 新增 5 个结果）。
+- [x] 一条命令复现与校验：`reproduce` 重跑 8 个实验、生成 23 个结果与 `results/SHA256SUMS.txt`；`reproduce --verify` 先核对现有结果、再在临时目录重跑比对，失败时不改写结果或清单。
+- [x] `pytest` 自动化测试：本地 **269 项**全部通过（W6 后 179 项；W7 新增 90 项：传感器/实验 69、复现/哈希 14、CLI/篡改 7）。
+- [x] 作品化文档与发布准备：README 摘要与 W7 结果、`docs/report.md`、`docs/sensor.md`、MIT `LICENSE`、Release Notes、`v1.0.0-rc.1` 预发布。
 - [ ] GitHub Actions CI：当前 `gh` token 缺 `workflow` scope，远端 CI 尚未配置/验证，不能声称 CI 绿灯。
-- [ ] README、`docs/report.md`、`v1.0.0` Release 与可复现说明。
+- [ ] 干净 clone/新环境验收、正式 `v1.0.0` Release、3 分钟讲解与面试追问准备（W8）。
 
 ### 明确不做（v1.0 之前）
 
@@ -193,6 +255,8 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 | 8 | 能不看稿讲清项目 3 分钟，并回答“为什么一阶、Kp/积分/微分各有什么代价、积分饱和是什么”等追问 | 讲解提纲 / 复盘记录 |
 
 > 目标：在证据齐全后打 `v1.0.0` 标签并发布 Release。若某项实验没有达到理想效果，会如实报告并解释，而不是改图或挑数据。
+>
+> **W7 候选版状态（2026-12-29）**：第 2–5 项与第 7 项的 README/报告/候选版 Release Notes 已有证据；第 1 项干净 clone、第 6 项 CI、第 8 项讲解留到 W8。因此当前发布的是预发布 **`v1.0.0-rc.1`**，不是正式 `v1.0.0`。
 
 ## 当前已经有的
 
@@ -206,15 +270,19 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 - 限幅/anti-windup 对照命令 `python -m dc_motor_lab anti-windup` 与负载扰动命令 `python -m dc_motor_lab load-disturbance`，以及 `results/saturation_antiwindup.png/.csv`、`results/load_disturbance.png`、`results/load_disturbance_metrics.csv`、`results/load_disturbance_traces.csv`。
 - W5 采样周期/测量延迟命令 `python -m dc_motor_lab sampling-delay`，以及 `results/sampling_delay.png`、`results/sampling_delay_metrics.csv`、`results/sampling_delay_traces.csv`；`measurement_delay_steps` 支持与尾窗峰峰值诊断。
 - W6 参数摄动命令 `python -m dc_motor_lab parameter-sweep`，以及 `results/parameter_sweep.png`、`results/parameter_sweep_traces.png`、`results/parameter_sweep_metrics.csv`、`results/parameter_sweep_traces.csv`；45 点 K/τ 网格、固定增益边界矩阵与 2 拍振荡/抽样别名诊断。
+- W7 噪声/量化命令 `python -m dc_motor_lab noise-quantization`，以及 `results/noise_quantization.png`、`results/noise_quantization_traces.png`、`results/noise_quantization_metrics.csv`（24 行）、`results/noise_quantization_replicates.csv`（372 行）、`results/noise_quantization_traces.csv`（19,224 行）；可选 `--noise-stds`、`--encoder-counts`、`--replicates`、`--seed`、`--output-dir`。
+- 一条命令全量复现与校验 `python -m dc_motor_lab reproduce` / `reproduce --verify`，以及 `results/SHA256SUMS.txt`（23 个结果文件的 SHA-256 清单）；完整实现在 `src/dc_motor_lab/reproducibility.py`。
 - 模型推导、假设与参数来源：[docs/model.md](docs/model.md)。
 - 控制实现、指标定义、整定依据与 P/PI/PID 结果讨论：[docs/controller.md](docs/controller.md)。
 - 工程约束实验（限幅/AW 对照、负载扰动恢复）、机制解释、复现与局限：[docs/engineering.md](docs/engineering.md)。
 - 数字实现实验（采样周期与一拍测量延迟）、尾窗峰峰值、调节时间口径修订、指标/轨迹 CSV 与机制解释：[docs/digital.md](docs/digital.md)。
 - 参数摄动实验（K/τ 固定增益鲁棒性）、2 拍振荡与抽样别名、D/AW 探索性诊断、45 行完整指标表与图读法：[docs/robustness.md](docs/robustness.md)。
-- 179 项 pytest 测试，覆盖模型、开环/闭环实验、控制器、指标、CSV、W4 限幅/负载实验、W5 采样/延迟、W6 参数摄动与 CLI；本地全部通过。
-- 第 1 周的建模 Issue `#1`、范围文档 Issue `#2`，W2/W3 的闭环 Issue `#4`，W4 的限幅/负载 Issue `#6`，W5 的采样/延迟与 CI Issue `#8`、指标修复 Issue `#9`，以及 W6 的参数摄动 Issue `#11`。Issue `#8` 仍打开（CI 待授权），`#11` 随 W6 完成关闭。
+- 噪声/量化实验的条件、传感器模型、24 行完整指标表、调节时间脆弱性与方法学局限：[docs/sensor.md](docs/sensor.md)。
+- 完整作品报告（问题—模型—指标—W1–W7 结果—局限—复现—W8 计划）：[docs/report.md](docs/report.md)；许可：[LICENSE](LICENSE)（MIT）。
+- 269 项 pytest 测试，覆盖模型、开环/闭环实验、控制器、指标、CSV、W4 限幅/负载实验、W5 采样/延迟、W6 参数摄动、W7 传感器模型/统计/量化实验、复现清单/哈希/CLI 与 `--verify` 篡改检测；本地全部通过。
+- 第 1 周的建模 Issue `#1`、范围文档 Issue `#2`，W2/W3 的闭环 Issue `#4`，W4 的限幅/负载 Issue `#6`，W5 的采样/延迟与 CI Issue `#8`、指标修复 Issue `#9`，W6 的参数摄动 Issue `#11`，以及 W7 的作品化 Issue `#13`。Issue `#13` 随 W7 PR 关闭；Issue `#8` 仍打开（CI 待授权）；`#11` 随 W6 完成关闭。
 
-**还没有**：测量噪声/编码器量化、GitHub Actions（仍被 `workflow` scope 阻塞）、`docs/report.md` 和 `v1.0.0` Release。上面“计划做”中未勾选的条目都还没有完成。
+**还没有**：GitHub Actions CI（仍被 `workflow` scope 阻塞，Issue `#8`；**未运行，不声称通过**）、在全新目录干净 clone/新环境安装运行的验收记录、正式 `v1.0.0` Release、3 分钟讲解与面试追问准备。这些是 W8 的收尾工作；上面“计划做”中未勾选的条目都还没有完成。
 
 ## 技术栈
 
@@ -222,7 +290,17 @@ Python 3.13 · NumPy · Matplotlib · pytest · Git / GitHub
 
 ## 本地运行
 
-在项目根目录打开 PowerShell。查看版本（也是不带参数时的默认输出）：
+以下命令在项目根目录的 PowerShell 中执行。当前开发环境为 Windows + Python 3.13 + NumPy + Matplotlib + pytest，依赖声明在 `pyproject.toml`。若还没有虚拟环境，先准备：
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+```
+
+> 上述安装步骤是给陌生人的环境准备指引；**在全新目录干净 clone/新环境中的完整验收留到 W8**（当前记录来自已有 `.venv` 的开发环境）。
+
+查看版本（也是不带参数时的默认输出）：
 
 ```powershell
 .\.venv\Scripts\python.exe -m dc_motor_lab
@@ -280,6 +358,37 @@ Python 3.13 · NumPy · Matplotlib · pytest · Git / GitHub
 
 完整选项、图读法、探索性 AW 对照与限制见 [docs/robustness.md](docs/robustness.md)。
 
+重跑 W7 噪声/量化实验（`results/noise_quantization.png`、`noise_quantization_traces.png`、`noise_quantization_metrics.csv`、`noise_quantization_replicates.csv`、`noise_quantization_traces.csv`）：
+
+```powershell
+.\.venv\Scripts\python.exe -m dc_motor_lab noise-quantization
+```
+
+`noise-quantization` 默认生成 24 个 case 与 5 个文件；支持 `--noise-stds`、`--encoder-counts`、`--replicates`、`--seed`、`--output-dir`。`--noise-stds` / `--encoder-counts` 是逗号分隔且不能重复的数值（噪声为非负有限数、counts 为 ≥2 的整数），`--replicates` 为正整数、`--seed` 为非负整数；非法输入退出码 2，且不写文件、不创建输出目录。自定义网格请使用单独目录，以免覆盖正式结果：
+
+```powershell
+.\.venv\Scripts\python.exe -m dc_motor_lab noise-quantization `
+  --noise-stds 0,1 --encoder-counts 1024 --replicates 2 --seed 7 `
+  --output-dir D:\AutomationLab\cache\w7_custom
+```
+
+完整定义、24 行表与图读法见 [docs/sensor.md](docs/sensor.md)。
+
+### 一条命令复现全部结果与校验（W7）
+
+```powershell
+# 重跑全部 8 个实验 → 23 个结果文件 + results/SHA256SUMS.txt
+.\.venv\Scripts\python.exe -m dc_motor_lab reproduce
+
+# 先核对已有结果与清单，再在系统临时目录从零重跑并逐文件比对
+.\.venv\Scripts\python.exe -m dc_motor_lab reproduce --verify
+```
+
+- `reproduce` 默认写入 `results/`；期望顶层结果名恰好为 23 个（旧 18 个 + W7 的 2 张图 + 3 个 CSV）。缺文件或多出顶层 CSV/PNG 时返回 1，且不写清单；正常结束时写出 `results/SHA256SUMS.txt`（每行 `<sha256>  <filename>`，共 23 行）。成功输出末行类似 `Checksum manifest: results\SHA256SUMS.txt (23 files, SHA-256; verify with ...)`。
+- `reproduce --verify` **不先重跑**：它先检查清单存在且恰好列出预期 23 个结果，再重新计算**现有**结果文件的 SHA-256。若有 `changed:` / `missing:` / `unexpected:`，返回 1 并明确提示“没有重跑、没有覆盖或添加”，原结果与清单保持不变。现有结果全部一致后，才在临时目录从零重跑 8 个实验并再次比对；不一致返回 1，原结果与清单仍保持不变；一致打印 `Checksum verification PASSED: all 23 result files ... both before and after a fresh rerun (SHA-256).` 并返回 0。缺清单/清单名单不对返回 2。通过时也不会改写文件。
+- 已验证的篡改场景（并已纳入 `tests/test_cli.py`）：改动一个结果（如 `open_loop_step.csv`）或清单中的一个哈希、删除一个结果、加一个额外结果、模拟重跑输出不一致，`--verify` 都返回非零；原文件与清单保持原样。故意改结果做实验后，请用 `git restore results` 或重跑 `reproduce` 恢复，不要用 `--verify` 指望它修复。
+- 完整语义、实现与测试见 [docs/report.md](docs/report.md) 第 8 节、[docs/sensor.md](docs/sensor.md) 第 8 节与 `src/dc_motor_lab/reproducibility.py`。
+
 运行全部测试：
 
 ```powershell
@@ -289,7 +398,7 @@ Python 3.13 · NumPy · Matplotlib · pytest · Git / GitHub
 版本输出应为：
 
 ```text
-dc-motor-control-lab 0.9.0
+dc-motor-control-lab 1.0.0rc1
 ```
 
 ## 说明
@@ -300,4 +409,7 @@ dc-motor-control-lab 0.9.0
 - 限幅/anti-windup 与负载扰动实验的条件、机制解释与局限见 [docs/engineering.md](docs/engineering.md)。
 - 采样周期/一拍测量延迟、尾窗峰峰值与调节时间口径修订见 [docs/digital.md](docs/digital.md)。
 - K/τ 参数摄动、固定增益鲁棒性边界、2 拍振荡与抽样别名见 [docs/robustness.md](docs/robustness.md)。
+- 测量噪声/编码器量化、尾窗施加电压/相邻更新电压差定义、σ = 1 调节时间脆弱性与局限见 [docs/sensor.md](docs/sensor.md)。
+- 完整作品报告、各周结果综合、复现/校验语义与 W8 计划见 [docs/report.md](docs/report.md)；许可见 [LICENSE](LICENSE)（MIT）。
+- **CI 尚未运行**：当前 token 缺 `workflow` scope，Issue #8 保持打开；269 项是本地测试结果，不代表远端 CI 通过。**正式 v1.0.0 与干净 clone 验收留到 W8**；当前最新发布是预发布 `v1.0.0-rc.1`。
 - 后续实验结果会由仓库中的脚本生成，不手工编造数值。
