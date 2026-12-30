@@ -6,7 +6,7 @@
 >
 > **已完成 W1–W7**：一阶模型与精确 ZOH 离散、开环阶跃、离散 PID 与 P/PI/PID 对比、自动时域指标、电压限幅/anti-windup 对照、负载扰动、采样周期/一拍延迟、K/τ 参数摄动（W6）、测量噪声/编码器量化与 D 噪声敏感性（W7，24 个 case）。**269 项本地 pytest 测试通过**；一条 `reproduce` 命令可重新生成全部 **23 个结果文件**并写出 `SHA256SUMS.txt`，`reproduce --verify` 先核对现有结果、再在临时目录重跑比对。历史里程碑 [`v0.1.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.1.0)、[`v0.2.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.2.0)、[`v0.4.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.4.0)、[`v0.5.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.5.0)、[`v0.9.0`](https://github.com/htr206/dc-motor-control-lab/releases/tag/v0.9.0) 均已发布。
 >
-> **W8 收尾中（2026-12-29）**：已在全新目录/全新 venv 完成 Windows + Python 3.13 的干净 clone 验收（`269 passed`、`reproduce --verify` PASSED），并修复了跨平台 CSV 行尾问题（见 [docs/acceptance.md](docs/acceptance.md)）；3 分钟讲解稿与 10 个追问已准备（[docs/talk-3min.md](docs/talk-3min.md)，待本人不看稿复述）。GitHub Actions CI 仍因缺 `workflow` scope 未运行（Issue #8 打开）；正式 `v1.0.0` 尚未发布，最新 Release 仍是预发布 `v1.0.0-rc.1`。本仓库不声称 CI 通过。
+> **W8 收尾中（2026-12-30 更新）**：已在全新目录/全新 venv 完成 Windows + Python 3.13 的两轮干净 clone 验收（`269 passed`、`reproduce --verify` PASSED），并修复了跨平台 CSV 行尾问题（见 [docs/acceptance.md](docs/acceptance.md)）；3 分钟讲解稿与 10 个追问已准备（[docs/talk-3min.md](docs/talk-3min.md)，待本人不看稿复述）。GitHub Actions CI 仍因缺 `workflow` scope 未运行（workflow 已在本地分支 `ci/github-actions-v3` 备好，待授权推送；Issue #8 打开）；正式 `v1.0.0` 尚未发布，最新 Release 仍是预发布 `v1.0.0-rc.1`。本仓库不声称 CI 通过。
 
 ## 3 分钟看懂这个项目
 
@@ -232,7 +232,7 @@ G(s) = Ω(s)/U(s) = K / (τs + 1)
 - [x] 作品化文档与发布准备：README 摘要与 W7 结果、`docs/report.md`、`docs/sensor.md`、MIT `LICENSE`、Release Notes、`v1.0.0-rc.1` 预发布。
 - [x] 干净 clone/新环境验收（Windows + Python 3.13 全新目录/venv，269 passed、verify PASSED；发现并修复 CSV 行尾的跨平台校验问题；见 [docs/acceptance.md](docs/acceptance.md)）。
 - [x] 3 分钟讲解提纲与 10 个追问（[docs/talk-3min.md](docs/talk-3min.md)；本人不看稿复述/录音的复盘记录仍待完成）。
-- [ ] GitHub Actions CI：当前 `gh` token 缺 `workflow` scope，远端 CI 尚未配置/验证，不能声称 CI 绿灯。
+- [ ] GitHub Actions CI：workflow 已在本地 `ci/github-actions-v3` 备好（Windows + Python 3.13：`pytest -q`、`reproduce --verify`、`git diff --exit-code`），但当前授权缺 `workflow` scope、尚未推送，远端 CI 未配置/未验证；不能声称 CI 绿灯或添加徽章。
 - [ ] 正式 `v1.0.0` Release：需等 CI 绿灯、最终验收与讲解复盘后发布。
 
 ### 明确不做（v1.0 之前）
@@ -420,5 +420,5 @@ dc-motor-control-lab 1.0.0rc1
 - K/τ 参数摄动、固定增益鲁棒性边界、2 拍振荡与抽样别名见 [docs/robustness.md](docs/robustness.md)。
 - 测量噪声/编码器量化、尾窗施加电压/相邻更新电压差定义、σ = 1 调节时间脆弱性与局限见 [docs/sensor.md](docs/sensor.md)。
 - 完整作品报告、各周结果综合、复现/校验语义与 W8 计划见 [docs/report.md](docs/report.md)；许可见 [LICENSE](LICENSE)（MIT）。
-- **CI 尚未运行**：当前 token 缺 `workflow` scope，Issue #8 保持打开；269 项是本地测试结果，不代表远端 CI 通过。干净 clone/新环境验收已在 Windows + Python 3.13 完成（[docs/acceptance.md](docs/acceptance.md)）；**正式 v1.0.0 与本人讲解复盘仍待完成**；当前最新发布是预发布 `v1.0.0-rc.1`。
+- **CI 尚未运行**：当前授权缺 `workflow` scope，workflow 已在本地 `ci/github-actions-v3` 备好但尚未推送，Issue #8 保持打开；269 项是本地测试结果，不代表远端 CI 通过。干净 clone/新环境验收已在 Windows + Python 3.13 完成两轮（[docs/acceptance.md](docs/acceptance.md)）；**正式 v1.0.0 与本人讲解复盘仍待完成**；当前最新发布是预发布 `v1.0.0-rc.1`。
 - 后续实验结果会由仓库中的脚本生成，不手工编造数值。

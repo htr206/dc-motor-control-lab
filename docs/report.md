@@ -21,7 +21,7 @@
 
 **一句话结论**：在这套标称对象与固定增益下，PID 的微分作用在无噪声时只带来约 7.6% 的调节时间收益，却会在测量带噪或编码器量化时放大尾窗转速抖动与执行器逐拍变化；PI 是更稳健的默认选择，但这只适用于本报告明确列出的条件。
 
-**W8 收尾中**：干净 clone/新环境验收已完成（Windows + Python 3.13，269 passed、verify PASSED；修复 CSV 跨平台行尾，见 [docs/acceptance.md](acceptance.md)）；3 分钟讲解稿与 10 个追问已准备（[docs/talk-3min.md](talk-3min.md)，待本人不看稿复述）。仍待完成：GitHub Actions CI（token 缺 `workflow` scope，Issue #8 打开）、正式 `v1.0.0`、本人讲解复盘。本报告不声称 CI 已通过，也不把候选版说成正式 v1.0.0。
+**W8 收尾中（2026-12-30 更新）**：干净 clone/新环境验收已完成两轮（Windows + Python 3.13，269 passed、verify PASSED；修复 CSV 跨平台行尾，见 [docs/acceptance.md](acceptance.md) 2.1 节）；3 分钟讲解稿与 10 个追问已准备（[docs/talk-3min.md](talk-3min.md)，待本人不看稿复述）。仍待完成：GitHub Actions CI（workflow 已在本地 `ci/github-actions-v3` 备好，缺 `workflow` scope 尚未推送，Issue #8 打开）、正式 `v1.0.0`、本人讲解复盘。本报告不声称 CI 已通过，也不把候选版说成正式 v1.0.0。
 
 ## 1. 问题与范围
 
@@ -309,9 +309,9 @@ u[k]  = clip(P[k] + I[k] + D[k], -u_max, +u_max)
 
 ### 7.3 工程与流程
 
-- **CI 未运行**：当前 GitHub token 只有 `gist, read:org, repo`，缺 `workflow` scope；Issue #8 保持打开。所有测试均为**本地**运行结果（2026-12-29，269 项通过）；本报告、README 与 Release Notes 均不声称 CI 绿灯，也不添加 CI 徽章、不改 `.github/workflows`。
-- **干净 clone 验收（Windows + Python 3.13）已完成**：在全新目录、全新 venv 中 `269 passed`（21.34 s）且 `reproduce --verify` PASSED；同时发现并修复了 CSV 行尾导致 LF checkout 下 13 个 CSV 校验失败的问题（`.gitattributes`，见 [docs/acceptance.md](acceptance.md)）。Linux/macOS 与 Python 3.11 尚未做本机全量验收，不能把 Windows 结果外推为所有平台已通过。
-- **版本状态**：`1.0.0rc1` / `v1.0.0-rc.1` 是**预发布候选版**；正式 `v1.0.0` 仍需 CI 绿灯、最终验收与本人讲解复盘后再发布。
+- **CI 未运行（截至 2026-12-30）**：当前 GitHub 授权缺 `workflow` scope；workflow 已在本地 `ci/github-actions-v3` 分支备好（Windows + Python 3.13：`pytest -q`、`reproduce --verify`、`git diff --exit-code`），尚未推送；Issue #8 保持打开。所有测试均为**本地**运行结果（2026-12-29，269 项通过）；本报告、README 与 Release Notes 均不声称 CI 绿灯，也不添加 CI 徽章；`main` 目前没有 `.github/workflows`。
+- **干净 clone 验收（Windows + Python 3.13）已完成两轮**：第一轮 rc.1 为 `269 passed`（21.34 s）；第二轮 W8 分支头 `0340769`（合并后 `main` 树与其相同）为 `269 passed`（19.11 s）；两次 `reproduce --verify` 均 PASSED。同时发现并修复了 CSV 行尾导致 LF checkout 下 13 个 CSV 校验失败的问题（`.gitattributes`，见 [docs/acceptance.md](acceptance.md)）。Linux/macOS 与 Python 3.11 尚未做本机全量验收，不能把 Windows 结果外推为所有平台已通过。
+- **版本状态**：`1.0.0rc1` / `v1.0.0-rc.1` 是**预发布候选版**；正式 `v1.0.0` 仍需 CI 绿灯、最终验收与本人讲解复盘后再发布（截至 2026-12-30 尚未发布）。
 - **可复现性的边界**：`reproduce` 在相同 Python/NumPy/Matplotlib 环境下固定默认参数、种子与算法；跨平台/跨库大版本的浮点末位与 PNG 字节仍可能变化，`--verify` 的严格哈希针对当前仓库记录与已安装环境。行尾策略已用 `.gitattributes` 固定；Windows + Python 3.13 的干净验收通过，不能推广成所有平台逐字节一致。
 
 ## 8. 复现、校验与工程化
@@ -380,10 +380,10 @@ py -3.13 -m venv .venv
 
 **W7 候选版已交付**：传感器实验、`reproduce`/`--verify`、23 个结果与清单、269 项本地测试、专题文档、本报告、README、LICENSE、v1.0.0-rc.1 预发布。
 
-**W8 状态（2026-12-29）**：
+**W8 状态（2026-12-29 验收；2026-12-30 更新）**：
 
-1. **干净 clone 与干净环境验收（已完成，Windows + Python 3.13）**：全新目录 + 全新 venv 中 `269 passed`、`reproduce --verify` PASSED；发现并修复 CSV 行尾的跨平台校验问题（`.gitattributes`，commit `b89d232`），并补了 pip 镜像备用命令；详见 [docs/acceptance.md](acceptance.md) 与 Issue #15。Linux/macOS 未做本机全量验收。
-2. **CI（仍待完成，Issue #8）**：当前 token 仍缺 `workflow` scope；授权后基于最新 `main` 重做 CI 分支，推送 `.github/workflows/ci.yml`，等 `main` 上的真实运行记录，再关闭 Issue #8。**在它真正运行之前不声称通过。** 已准备好的 workflow 草案见本地 CI 分支说明。
+1. **干净 clone 与干净环境验收（已完成两轮，Windows + Python 3.13）**：第一轮 rc.1 在全新目录 + 全新 venv 中 `269 passed`（21.34 s）；第二轮 W8 分支头 `0340769` 为 `269 passed`（19.11 s），`reproduce --verify` 均 PASSED，且合并后 `main` 树与被测树相同；同时发现并修复 CSV 行尾的跨平台校验问题（`.gitattributes`，commit `b89d232`），并补了 pip 镜像备用命令；详见 [docs/acceptance.md](acceptance.md) 2.1 节与 Issue #15。Linux/macOS 未做本机全量验收。
+2. **CI（仍待完成，Issue #8）**：workflow 已在本地分支 `ci/github-actions-v3`（`9670330`，基于 `main` `253b0f9`）备好，只新增 `.github/workflows/ci.yml`：`windows-latest` + Python 3.13，运行 `pytest -q`、`reproduce --verify` 与 `git diff --exit-code`。当前授权仍缺 `workflow` scope，推送被拒，远端无该分支、无运行记录；授权后推送、开 PR，等 `main` 上的真实运行记录，再关闭 Issue #8。**在它真正运行之前不声称通过。**
 3. **正式 `v1.0.0`（待 CI 与复盘）**：冻结功能；在 CI 绿灯、最终验收与讲解复盘后发布正式 Release，整理 Release Notes，关闭 W8 收尾 Issue（#15）。
 4. **3 分钟讲解与 10 个追问（提纲已完成，复盘待本人）**：口述稿、10 个追问与边界声明已写入 [docs/talk-3min.md](talk-3min.md)；仍需本人不看稿复述/录音并填写复盘记录，才能说“能讲清”。
 5. **可选的后续方向（不纳入 v1.0）**：D 低通/不完全微分、观测器、噪声/量化交叉与更多种子、真实电机实验、v1.1 计划。
